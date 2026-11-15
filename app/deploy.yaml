@@ -1,0 +1,209 @@
+# probe 服务的部署清单
+#
+# 这份文件本身就是教学材料 —— 每个字段都写了为什么这么配。
+# W2 的注入器会读取这里的 resources 来决定压多少，所以别删注释。
+
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: faultlab
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: probe
+  namespace: faultlab
+  labels:
+    app: probe
+spec:
+  # 3 副本：这样 kill 一个还能观察 Service 摘除/恢复的完整过程
+  replicas: 3
+
+  # 滚动更新策略（默认值，写出来是为了理解）
+  #   maxSurge=25%:  最多超出期望副本数 25% 起新 Pod
+  #   maxUnavailable=25%: 更新期间最多 25% 不可用
+  #   配合就绪探针 => 新 Pod Ready 后才摘旧 Pod => 不丢流量
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0        # 严格不降级：先起新再停旧
+
+  selector:
+    matchLabels:
+      app: probe
+  template:
+    metadata:
+      labels:
+        app: probe
+    spec:
+      # 优雅退出窗口：与 main.go 里的 10s Shutdown 超时对应
+      #   若应用不处理 SIGTERM，这里超时后直接 SIGKILL（exit 143 -> 137）
+      terminationGracePeriodSeconds: 20
+
+      # 安全上下文：非 root + 只读根文件系统
+      #   这是「容器逃逸后能干什么」的第一道防线，面试常问
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+
+      containers:
+        - name: probe
+          image: localhost:5000/probe:v1
+          # 本地仓库镜像，避免 kubelet 每次去远端拉
+          imagePullPolicy: IfNotPresent
+
+          ports:
+            - name: http
+              containerPort: 8080
+
+          env:
+            - name: PORT
+              value: "8080"
+            # 想造 CrashLoop 时把这里改成 "1"，或直接 kubectl set env
+            - name: FAIL_ON_START
+              value: "0"
+
+          # ---------- 资源：本项目最关键的字段 ----------
+          # 你有 16 核。不设 limit 的 Pod 能吃掉全部 16 核，把 k3s 和 SSH 一起饿死。
+          # requests: 调度依据（决定能不能被安排到节点上）
+          # limits  : 运行时上限（CPU 触发 CFS throttling，内存触发 OOMKilled）
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+
+          # ---------- 探针 ----------
+          # startupProbe: 给慢启动应用兜底，成功后 liveness/readiness 才开始计时
+          #   （没有它时，若应用启动超过 initialDelaySeconds，会被 liveness 反复杀死）
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            failureThreshold: 30
+            periodSeconds: 2
+
+          # livenessProbe: 失败 -> 重启容器
+          #   只该探测「进程是否还活着」，绝不能探测下游依赖
+          #   反例：liveness 检查 DB 连接 => DB 抖动 => 全部容器被重启 => 雪崩
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+
+          # readinessProbe: 失败 -> 从 Endpoint 摘除（不重启！）
+          #   这是「Service 无 Endpoint」故障的实验入口
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+
+          # readOnlyRootFilesystem=true 时，需要写的目录要显式挂载
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: probe
+  namespace: faultlab
+spec:
+  type: ClusterIP
+  selector:
+    app: probe          # ★ 与 Deployment 的 labels 必须一致，改错就是故障5
+  ports:
+    - name: http
+      port: 80
+      targetPort: http  # 引用容器端口名，比写数字更健壮
+---
+# ---------------------------------------------------------------
+# 故障变体：取消注释即可造对应故障
+# ---------------------------------------------------------------
+
+# 变体1：OOMKilled —— limit 极小，服务一启动就撞墙
+# apiVersion: apps/v1
+# kind: Deployment
+# metadata: {name: probe-oom, namespace: faultlab}
+# spec:
+#   replicas: 1
+#   selector: {matchLabels: {app: probe-oom}}
+#   template:
+#     metadata: {labels: {app: probe-oom}}
+#     spec:
+#       containers:
+#         - name: probe
+#           image: localhost:5000/probe:v1
+#           resources:
+#             limits: {memory: 24Mi, cpu: 200m}
+#             requests: {memory: 24Mi, cpu: 100m}
+---
+# 变体2：CrashLoopBackOff —— 启动即退出
+# apiVersion: apps/v1
+# kind: Deployment
+# metadata: {name: probe-crash, namespace: faultlab}
+# spec:
+#   replicas: 1
+#   selector: {matchLabels: {app: probe-crash}}
+#   template:
+#     metadata: {labels: {app: probe-crash}}
+#     spec:
+#       containers:
+#         - name: probe
+#           image: localhost:5000/probe:v1
+#           env:
+#             - {name: FAIL_ON_START, value: "1"}
+#           resources:
+#             limits: {memory: 64Mi, cpu: 200m}
+---
+# 变体3：Service 无 Endpoint —— 就绪永远失败
+# apiVersion: apps/v1
+# kind: Deployment
+# metadata: {name: probe-notready, namespace: faultlab}
+# spec:
+#   replicas: 2
+#   selector: {matchLabels: {app: probe-notready}}
+#   template:
+#     metadata: {labels: {app: probe-notready}}
+#     spec:
+#       containers:
+#         - name: probe
+#           image: localhost:5000/probe:v1
+#           env:
+#             - {name: READY_DELAY, value: "24h"}   # 永远不就绪
+#           readinessProbe:
+#             httpGet: {path: /readyz, port: 8080}
+#           resources:
+#             limits: {memory: 64Mi, cpu: 200m}
+---
+# 变体4：Pending —— 要求不存在的资源
+# apiVersion: apps/v1
+# kind: Deployment
+# metadata: {name: probe-pending, namespace: faultlab}
+# spec:
+#   replicas: 1
+#   selector: {matchLabels: {app: probe-pending}}
+#   template:
+#     metadata: {labels: {app: probe-pending}}
+#     spec:
+#       containers:
+#         - name: probe
+#           image: localhost:5000/probe:v1
+#           resources:
+#             requests: {cpu: "100", memory: 64Gi}   # 机器只有 16 核 6G
