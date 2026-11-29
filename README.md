@@ -1,0 +1,314 @@
+# k8s-fault-lab
+
+> **假设驱动的 K8s 韧性验证工具**
+> 
+> 不是「注入一个故障看看会怎样」，而是「声明服务该扛住什么，让机器去证明它对不对」。
+
+---
+
+## 这是什么
+
+一句话：**你把韧性承诺写成 YAML，controller 负责证明它成立或不成立。**
+
+```yaml
+apiVersion: resilience.faultlab.io/v1alpha1
+kind: ResilienceTest
+metadata:
+  name: probe-tolerates-200ms
+  namespace: faultlab
+spec:
+  target:
+    namespace: faultlab
+    selector: app=probe
+
+  # ↓ 用户声明的承诺。全部成立才算 PASSED。
+  hypothesis:
+    - name: 错误率低于 1%
+      expression: "errorRate < 0.01"
+    - name: P99 延迟低于 600ms
+      expression: "latencyP99 < 600"
+    - name: 至少 3 个副本就绪
+      expression: "readyReplicas >= 3"
+
+  fault:
+    type: netem
+    delay: 200ms
+  duration: 1m
+```
+
+```bash
+$ kubectl get rt
+NAME                     PHASE       VERDICT   AGE
+probe-tolerates-200ms    Succeeded   Passed    72s
+```
+
+### 和 Chaos Mesh 的区别
+
+|  | Chaos Mesh | 本项目 |
+|---|---|---|
+| 一等公民 | **故障**（NetworkChaos / PodChaos） | **假设**（hypothesis） |
+| 问的问题 | 「你要注入什么故障」 | 「你承诺服务能扛住什么」 |
+| 成功标准 | 故障注入成功 | **假设成立与否** |
+| 基线 | 无 | **有**：先证明无故障时达标，否则结论无法归因 |
+| 结论 | 给你一堆指标 | **Passed / Failed / Inconclusive / Invalid** |
+
+最关键的一步是**基线**：如果服务本来就不达标，注入后失败你分不清
+「是故障导致的」还是「本来就不行」。所以本项目在注入前先采样验证 ——
+基线不成立直接判 `Failed` 且**一次故障都不注入**。
+
+---
+
+## 核心设计
+
+### 1. Phase 与 Verdict 分离
+
+```
+Phase   : Pending → Baseline → Injecting → Observing → Recovering → Succeeded/Failed
+Verdict : Pending / Passed / Failed / Inconclusive / Invalid
+```
+
+**Phase 描述过程，Verdict 描述结论。** 它们不是一一对应的：
+
+| Phase | Verdict | 含义 |
+|---|---|---|
+| Succeeded | Passed | 实验跑完，假设成立 |
+| Succeeded | Failed | 实验跑完，**假设不成立** —— 这是有价值的成功 |
+| Succeeded | Inconclusive | 跑完了但没采到数据（目标不可达） |
+| Failed | Invalid | **实验压根没跑**，YAML 写错了 |
+
+第三行和第四行是最容易做错的地方：
+
+- **零样本绝不能判 Passed**。Pod 全部消失时 `latencyP99=0`、`errorRate=0`，
+  阈值型假设会全部「通过」—— 对着一个不可达的服务报「表现完美」。
+  所以 `finalVerdict` 先看数据够不够，再看假设过不过。
+- **Invalid 不能并入 Failed**。`Failed` 是「你的服务不行」，`Invalid` 是「你的 YAML 不行」。
+  混在一起，用户会去查服务、查网络、查 Pod，而真相是他少打了一个字母。
+
+### 2. `GenerationChangedPredicate` 和它的代价
+
+观测阶段每轮都写 status。如果不加 predicate，写 status 会触发 watch 事件 →
+立刻又 Reconcile → 又采样，采样间隔完全失控（设计 2s 一次，实际每秒几百次）。
+
+所以装 `GenerationChangedPredicate`：只在 `metadata.generation` 变化时放行。
+
+**代价**：所有状态转移都必须**显式** `requeueNow()`。原来靠「写 status 顺带
+触发下一轮」的代码会静默停住，而且不报错 —— 对象永久卡在某个 Phase。
+
+**还有一个洞必须补**：`kubectl delete` 只改 metadata（设置 `deletionTimestamp`），
+generation 不变 → 事件被 predicate 拦掉 → `handleDeletion` 永不执行 →
+finalizer 永远摘不掉 → **每个 CR 都删不掉**。
+
+`reconcileFilter` 用 `predicate.Or` 补一个条件：deletionTimestamp 从「无」变「有」时放行。
+这条路径由 `TestEnvtestDeleteWhileObserving` 在**真实 API Server** 上验证。
+
+### 3. 连击确认：抖动 ≠ 故障
+
+观测期一次采样违反假设就中止，会被网络抖动误判。所以有确认窗口：
+
+```
+首次违反  → 记 BreachSince，继续观测
+窗口内恢复 → 清零（这是「持续违反」和「累计违反」的分界线）
+持续超窗  → 中止，判 Failed
+```
+
+窗口大小 = `max(3 × sampleInterval, 6s)`。优先级是**中止 > 到期**：
+最后几秒持续违反且同时到期时，必须报「假设被打破」——
+否则一个正在挂掉的服务会被静默判成「正常结束」。
+
+### 4. 分位数口径
+
+用**最近秩**（nearest-rank，`ceil(p × N)`）而不是 `int(n*p)` 向下取整。
+两者在 N=506 时 P90 差 0.01ms、P99 差 0.03ms —— 小，但向下取整在
+小样本下会系统性低估长尾，而这正是分位数要回答的问题。
+
+---
+
+## 架构
+
+```
+                    ┌──────────────────────────────┐
+  kubectl apply ───►│  ResilienceTest CR           │
+                    └──────────────┬───────────────┘
+                                   │ watch
+                    ┌──────────────▼───────────────┐
+                    │  controller (状态机)          │
+                    │  Baseline → Inject → Observe  │
+                    │  → Recover → Verdict          │
+                    └───┬──────────────────────┬───┘
+                        │                      │
+          ┌─────────────▼────────┐   ┌─────────▼──────────┐
+          │ internal/inject      │   │ internal/probe     │
+          │  netem: 临时容器+tc  │   │  Sampler: HTTP 采样│
+          │  podkill: 删 Pod     │   │  Aggregate: 分位数 │
+          └──────────────────────┘   │  Evaluate: CEL     │
+                                     └────────────────────┘
+```
+
+### 代码结构（一个文件一件事）
+
+```
+fl/
+├── api/v1alpha1/          CRD 类型定义
+├── cmd/
+│   ├── fl/                CLI（即时调试：注入→立刻看效果）
+│   └── manager/           controller manager（声明式验证）
+├── config/
+│   ├── crd/               CRD 清单
+│   ├── rbac/              最小权限 ClusterRole
+│   └── samples/           三个示例 CR
+└── internal/
+    ├── controller/        状态机
+    │   ├── resiliencetest_controller.go  Reconcile 骨架
+    │   ├── baseline.go    stepBaseline
+    │   ├── inject.go      stepInject / injectNetem / injectPodKill
+    │   ├── observe.go     stepObserve
+    │   ├── recover.go     stepRecover / finalVerdict
+    │   ├── status.go      四个 mark* 出口 + conditions
+    │   ├── validate.go    CR 合法性校验
+    │   ├── faultops.go    与 inject 包的唯一边界
+    │   ├── podfacts.go    从 Pod 读事实（URL / Ready 计数）
+    │   ├── runtime.go     manager 注册 / 事件过滤 / requeue
+    │   └── observe_helpers.go  纯函数（可脱离 K8s 测试）
+    ├── inject/           故障注入器（netem / podkill / cpu）
+    ├── probe/            假设验证器（采样 / 聚合 / CEL 求值）
+    ├── collect/          证据采集（Pod / Event / EndpointSlice / Node）
+    ├── scenarios/        YAML 多阶段场景编排
+    └── kube/             client-go 装配
+```
+
+---
+
+## 测试
+
+```bash
+# 单元测试（不需要集群）
+go test ./...
+
+# envtest：真实 kube-apiserver + etcd
+eval $(setup-envtest use 1.31.x -p env)
+go test ./internal/controller/ -run TestEnvtest -v
+```
+
+| 类型 | 用例数 | 说明 |
+|---|---:|---|
+| 单元测试 | 334 | 纯逻辑，毫秒级 |
+| envtest | 17（+3 子用例）| 真实 API Server，约 12s |
+
+### 为什么必须有 envtest
+
+fake client **不是** API Server。实测它在几个关键行为上是假的：
+
+```
+创建后                generation = 0
+改 spec 后            generation = 0      ← 真 API Server 会 +1
+改 metadata 后        generation = 0
+SetDeletionTimestamp → error: metadata.deletionTimestamp field is immutable
+```
+
+这直接击穿了两个核心机制：`GenerationChangedPredicate` 的判据（generation 变没变），
+和 finalizer 的触发条件（deletionTimestamp）。**所以删除路径和状态机续跑，
+在 fake client 下根本测不了。**
+
+envtest 覆盖的 7 个边界场景：
+
+1. 连续 Reconcile 5 次只注入一次（幂等性）
+2. controller 重启不重复注入（status 足以恢复状态机）
+3. 注入成功但写 status 失败（注入被重放，靠 netem 幂等兜住）
+4. 基线失败不注入故障
+5. 删除 CR 时正在观测（finalizer 正确撤销）
+6. 目标 Pod 中途被删（不能判 Passed）
+7. 表达式写错判 Invalid（顺带验证 CRD 的 CEL 规则）
+
+---
+
+## 快速开始
+
+```bash
+# 1) 装 CRD 和 RBAC
+kubectl apply -f config/crd/
+kubectl apply -f config/rbac/
+
+# 2) 起 controller（集群外，用本机 kubeconfig）
+go run ./cmd/manager
+
+# 3) 部署被测服务（app/ 里那个 385 行的探测服务）
+kubectl apply -f app/deploy.yaml
+
+# 4) 跑一个实验
+kubectl apply -f config/samples/01-tolerates-latency.yaml
+kubectl get rt -w
+```
+
+---
+
+## 已知限制
+
+| 限制 | 原因 | 影响 |
+|---|---|---|
+| 临时容器**不能删除** | K8s 特性：`ephemeralContainers` 只支持追加 | 清理靠 `tc qdisc del`，容器本身留到 Pod 重建 |
+| netem 只影响**新建连接**明显 | 已建立 TCP 连接有重传补偿 | 30% 丢包实测错误率只有 12% |
+| 需要 K8s 1.25+ | 临时容器 GA 版本 | 更老的集群要降级到 privileged DaemonSet |
+| `isNoPodsErr` 靠字符串匹配 | inject 包没导出哨兵错误 | 文案改动会静默破坏「Pod 已不存在」的判断 |
+| CRD 手写，非 controller-gen 生成 | 阶段 1 未引入工具链 | `types.go` 和 yaml 可能脱节，靠测试兜 |
+
+---
+
+## 设计取舍（面试常问）
+
+### 为什么 CR 只做单阶段，多阶段留给 YAML 场景？
+
+CR 的语义是**期望状态**（声明式、天然幂等）；多阶段是**时间序列**（有状态流程）。
+把流程塞进 CRD 会让 reconcile 很难保持幂等 —— 它会变成一个带状态的 job 队列。
+所以职责划分：**CR 管单阶段生命周期（含 finalizer 清理），场景文件管多阶段编排。**
+
+### 为什么保留 CLI 而不全改成 CR？
+
+调试时你想立刻看到 tc 规则有没有生效，等 controller 走完状态机太慢。
+验收时需要可追溯的记录，CLI 的终端输出做不到。两种交互模式各有其位。
+
+### 为什么不重写 inject 包（它用的是 `kubernetes.Interface`）？
+
+`inject` 有 100+ 个测试用例，接收的是 client-go 的 `kubernetes.Interface`；
+而 controller-runtime 的 `client.Client` 是另一套接口，两者不能互换。
+为了「架构纯洁」去重写已经充分测试的代码，风险大于收益。
+
+这是**有意识的取舍**：降低改造风险优先于架构一致性。
+
+---
+
+## 效果数据
+
+对同一个探测服务（3 副本，10 QPS，60s，单并发）注入不同故障后实测，已排除 warmup：
+
+| 场景 | 样本 | 成功率 | P50 | P90 | P99 | Max | 均值 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| baseline（无故障） | 501 | 100% | 0.78ms | 1.10ms | 1.68ms | 6.96ms | 0.85ms |
+| delay 200ms | 111 | 100% | 401.49ms | 401.90ms | 402.85ms | 409.28ms | 401.61ms |
+| loss 30% | 98 | 99.0% | 202.08ms | 1239.35ms | 2256.42ms | 2702.93ms | 458.02ms |
+
+三个值得说明的观察：
+
+**① 延迟是精确叠加的。** 注入 200ms 后 P50 从 0.78ms → 401.49ms。
+不是 200ms 而是约 2 倍 —— 因为 `tc netem` 在请求和响应两个方向各生效一次。
+这个「2 倍」不是 bug，是 egress/ingress 双向延迟的必然结果。
+
+**② 丢包会转化成延迟，而不是错误。** 注入 30% 丢包后：
+- 成功率只降到 99.0%（98 个样本里 1 个失败）
+- 但 P99 从 1.68ms 涨到 **2256ms**（约 1300 倍）
+
+原因是 **TCP 重传补偿**：包丢了会重传，用户端感知到的是「慢」而不是「错」。
+这记录了一个真实的认知边界 —— **`tc netem` 的丢包率不等于用户感知的错误率。**
+如果想验证「服务能不能扛住错误」，丢包不是合适的故障类型，得用 HTTP 层故障。
+
+**③ 分位数必须配合样本量看。** baseline 有 501 个样本，P99 才有统计意义；
+delay200 只有 111 个样本，P99 实际上接近最大值。这也是为什么 status 里
+同时存 `sampleCount` 和 `successCount`/`failureCount` —— 只看比率会被分母骗。
+
+> 复现方式：`measure.sh` 采样 → `stats.sh` 聚合（脚本在私有仓库的 `scripts/`，
+> 分位数口径与 `internal/probe/aggregate.go` 一致：最近秩 `ceil(p×N)`）。
+
+---
+
+## License
+
+MIT
