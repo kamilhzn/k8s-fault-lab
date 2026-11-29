@@ -1,0 +1,93 @@
+# ResilienceTest Operator 所需的最小权限。
+#
+# 为什么 RBAC 要单独写而不是全给？
+#
+#   这是面试会问的点：「你怎么保证 controller 权限最小化」。
+#   Operator 通常需要很高的权限（要改 Pod、读 Event），
+#   但每一类操作都应该有明确理由。下面每条都注明了为什么需要。
+#
+# 注意：真实项目里这些规则由 types.go 上的 +kubebuilder:rbac 注解
+# 生成，这里手写是为了让你看清每一条对应哪个操作。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: resiliencetest-controller
+  namespace: faultlab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: resiliencetest-manager-role
+rules:
+  # ① 读写自己的 CR + 更新 status
+  #    status 是子资源，必须单独授权，否则 r.Status().Update() 会 403
+  - apiGroups: ["resilience.faultlab.io"]
+    resources: ["resiliencetests"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["resilience.faultlab.io"]
+    resources: ["resiliencetests/status"]
+    verbs: ["get", "update", "patch"]
+  # finalizer 需要 update 权限（改 metadata.finalizers 走 update）
+  - apiGroups: ["resilience.faultlab.io"]
+    resources: ["resiliencetests/finalizers"]
+    verbs: ["update"]
+
+  # ② 列出目标 Pod（采样、判断 Ready 数）
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+
+  # ③ 注入 netem 需要 UpdateEphemeralContainers
+  #    这是 pods/ephemeralcontainers 子资源，权限粒度比 update pod 小
+  - apiGroups: [""]
+    resources: ["pods/ephemeralcontainers"]
+    verbs: ["update"]
+
+  # ④ 注入 netem 后需要 exec 进临时容器执行 tc
+  #    ⚠️ 这是高危权限：能 exec 就等于能读进程内存里的所有数据。
+  #    生产环境应该限制到特定 Pod（用 resourceNames 或单独的 Role）。
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create"]
+
+  # ⑤ podkill 故障类型需要删除 Pod
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["delete"]
+
+  # ⑥ 读 Event 用于报告（collect 包需要）
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+
+  # ⑦ 读 EndpointSlice 判断服务是否真的在接流量
+  #    Pod Ready 不等于服务可用——EndpointSlice 才是真相
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+
+  # ⑧ 读 Node 信息（容量、条件）
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+
+  # ⑨ 写 Event（Recorder 需要），以及 leader 选举
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: resiliencetest-manager-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: resiliencetest-manager-role
+subjects:
+  - kind: ServiceAccount
+    name: resiliencetest-controller
+    namespace: faultlab

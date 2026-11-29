@@ -1,0 +1,16 @@
+# scenarios/00-smoke.yaml
+apiVersion: faultlab/v1
+kind: Scenario
+metadata:
+  name: smoke
+  description: 冒烟测试，只验证 runner 能跑通
+spec:
+  namespace: faultlab
+  selector: app=probe
+  stages:
+    - name: 等待 2 秒
+      action: wait
+      duration: 2s
+    - name: 再等 3 秒
+      action: wait
+      duration: 3s

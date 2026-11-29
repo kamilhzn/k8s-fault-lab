@@ -1,0 +1,31 @@
+# scenarios/03-cascade.yaml
+apiVersion: faultlab/v1
+kind: Scenario
+metadata:
+  name: cascade-failure
+  description: 模拟"延迟升高导致超时，进而引发 Pod 重启"的级联故障
+
+spec:
+  namespace: faultlab
+  selector: app=probe
+  
+  stages:
+    - name: 注入网络延迟
+      action: netem
+      duration: 30s
+      params:
+        delay: 200ms
+        jitter: 50ms
+        
+    - name: 观察
+      action: wait
+      duration: 10s
+      
+    - name: 杀掉一个 Pod
+      action: podkill
+      params:
+        one: true
+        
+    - name: 恢复网络
+      action: recover
+      duration: 5s

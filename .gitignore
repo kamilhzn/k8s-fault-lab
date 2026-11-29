@@ -1,0 +1,29 @@
+# 这个文件服务于【公开仓库】—— 它是以 labs/ 为根的独立仓库，
+# 所以外层的 .gitignore 不会跟过来，必须自带一份。
+#
+# ⚠️ 路径一律用 / 锚定到仓库根，不能写裸 "fl"：
+#    裸 "fl" 会匹配 fl/ 目录本身，把整个 Operator 源码吞掉。
+/fl/fl
+/fl/fl.exe
+*.exe
+
+# Go 编译产物
+*.test
+*.out
+/app/probe
+
+# 演习产物
+fl-before-*.json
+fl-after-*.json
+output.json
+*.tmp
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# 敏感信息
+*.kubeconfig
+k3s.yaml

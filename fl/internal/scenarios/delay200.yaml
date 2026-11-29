@@ -1,0 +1,16 @@
+# scenarios/00-smoke.yaml
+apiVersion: faultlab/v1
+kind: Scenario
+metadata:
+  name: smoke
+  description: 进行网络延时的注入
+spec:
+  namespace: faultlab
+  selector: app=probe
+  stages:
+    - name: "注入网络延迟"   
+      action: netem
+      duration: 30s
+      params:
+        delay: 200ms
+        jitter: 50ms

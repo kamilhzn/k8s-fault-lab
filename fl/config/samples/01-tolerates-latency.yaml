@@ -1,0 +1,48 @@
+# 示例 1：验证 probe 服务能扛住 200ms 网络延迟
+#
+# 这是最直观的例子：先声明「我认为我的服务在 200ms 延迟下
+# 错误率仍低于 1%、P99 仍低于 600ms」，让 controller 去证明它对不对。
+apiVersion: resilience.faultlab.io/v1alpha1
+kind: ResilienceTest
+metadata:
+  name: probe-tolerates-200ms
+  namespace: faultlab
+spec:
+  target:
+    namespace: faultlab
+    selector: app=probe
+
+  hypothesis:
+    # 每行是一条独立断言，全部通过才算 PASSED
+    - name: 错误率低于 1%
+      expression: "errorRate < 0.01"
+    - name: P99 延迟低于 600ms
+      # 200ms 延迟在 egress 上会往返两次 ≈ 400ms，
+      # 留 200ms 余量给重传和抖动
+      expression: "latencyP99 < 600"
+
+    - name: P90 延迟低于 500ms
+      # 为什么 P99 之外还要看 P90：
+      #   P99 只有 1% 的样本，样本量 < 100 时它实质上就是「最大值」，
+      #   单个离群点就能让它爆表，从而掩盖「绝大多数请求其实很快」。
+      #   P90 稳定得多，两者一起看才能区分
+      #   「整体变慢」和「少数请求变慢」。
+      expression: "latencyP90 < 500"
+
+    - name: 平均延迟低于 500ms
+      # 均值对长尾敏感：一个 2.7s 的样本就能把均值从 0.9 拉到 1.5。
+      # 它和分位数是互补的 —— 均值涨而 P50 不动 = 长尾变厚。
+      expression: "latencyMean < 500"
+    - name: 至少 3 个副本就绪
+      # 验证故障期间没有副本被摘除
+      expression: "readyReplicas >= 3"
+
+  fault:
+    type: netem
+    delay: 200ms
+    jitter: 50ms
+
+  duration: 1m
+  sampleInterval: 2s
+  endpoint: /healthz
+  port: 8080

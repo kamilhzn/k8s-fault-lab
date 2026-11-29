@@ -1,0 +1,37 @@
+# 示例 3：一条必然失败的假设（用于演示自动中止）
+#
+# 这个例子的用途是演示「假设被打破 → 立即中止」这个核心能力。
+# 故意把阈值设得不可能满足：P99 要求 < 5ms，
+# 而注入 200ms 延迟后 P99 必然在 400ms 以上。
+#
+# 预期行为：
+#   1. Baseline 阶段通过（无故障时 P99 ≈ 1.68ms < 5ms）✓
+#   2. Injecting 注入成功
+#   3. Observing 第一次采样就发现 P99 ≈ 402ms > 5ms
+#   4. 立即中止，不等 duration 到期
+#   5. Verdict=Failed，Event 记录违例
+#
+# 演示时重点看：实验没有跑满 1m，而是几秒内就自己停了。
+# 这就是「假设驱动」和「定时注入」的本质区别。
+apiVersion: resilience.faultlab.io/v1alpha1
+kind: ResilienceTest
+metadata:
+  name: demo-should-fail-fast
+  namespace: faultlab
+spec:
+  target:
+    namespace: faultlab
+    selector: app=probe
+
+  hypothesis:
+    - name: 故意设不可能满足的阈值
+      expression: "latencyP99 < 5"
+    - name: 错误率低于 1%
+      expression: "errorRate < 0.01"
+
+  fault:
+    type: netem
+    delay: 200ms
+
+  duration: 1m
+  sampleInterval: 2s

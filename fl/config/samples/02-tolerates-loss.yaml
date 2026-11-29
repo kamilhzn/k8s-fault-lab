@@ -1,0 +1,39 @@
+# 示例 2：验证 probe 服务能扛住 30% 丢包
+#
+# 这个例子的预期结论很反直觉：
+# 30% 丢包下错误率很可能只有 1% 左右，因为 TCP 会重传。
+#
+# 如果实验结果是 PASSED，它证明的不是「服务对丢包免疫」，
+# 而是「TCP 重传在这个延迟水平下还兜得住」。
+# 这正是韧性测试的价值：它量化了「你的容错机制余量还有多少」。
+#
+# 配合 W3 Day5 的实测数据看：
+#   丢包 30% 时 47.6% 的请求完全没触发重传（理论 49%），
+#   P99 从 1.68ms 涨到 2256ms —— 所以下面 latencyP99 的阈值
+#   必须放得足够宽，否则一定会 FAILED。
+apiVersion: resilience.faultlab.io/v1alpha1
+kind: ResilienceTest
+metadata:
+  name: probe-tolerates-loss30
+  namespace: faultlab
+spec:
+  target:
+    namespace: faultlab
+    selector: app=probe
+
+  hypothesis:
+    - name: 错误率低于 5%
+      # 比延迟场景宽：丢包会触发重传，少量请求会撞上 3s 超时
+      expression: "errorRate < 0.05"
+    - name: P99 延迟低于 3s
+      # 重传导致长尾，P99 会到 2s+ 量级
+      expression: "latencyP99 < 3000"
+    - name: 副本数不减少
+      expression: "readyReplicas >= 3"
+
+  fault:
+    type: netem
+    loss: 30
+
+  duration: 1m
+  sampleInterval: 2s
