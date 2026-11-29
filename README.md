@@ -118,7 +118,8 @@ finalizer 永远摘不掉 → **每个 CR 都删不掉**。
 ### 4. 分位数口径
 
 用**最近秩**（nearest-rank，`ceil(p × N)`）而不是 `int(n*p)` 向下取整。
-两者在 N=506 时 P90 差 0.01ms、P99 差 0.03ms —— 小，但向下取整在
+两者在 baseline 的 501 个样本上 P90 差 0.01ms（1.11 vs 1.10）、
+P99 差 0.03ms（1.71 vs 1.68）—— 数值小，但向下取整在
 小样本下会系统性低估长尾，而这正是分位数要回答的问题。
 
 ---
@@ -191,8 +192,11 @@ go test ./internal/controller/ -run TestEnvtest -v
 
 | 类型 | 用例数 | 说明 |
 |---|---:|---|
-| 单元测试 | 334 | 纯逻辑，毫秒级 |
-| envtest | 17（+3 子用例）| 真实 API Server，约 12s |
+| 单元测试 | 317 | 纯逻辑，毫秒级，不需要集群 |
+| envtest | 17（+3 子用例）| 真实 kube-apiserver + etcd，约 12s |
+
+> 不装 envtest 二进制时，17 条 envtest 用例自动 SKIP，`go test ./...` 仍然全绿 ——
+> 它是可选依赖，不该因为没装就让整个包变红。
 
 ### 为什么必须有 envtest
 
@@ -223,21 +227,31 @@ envtest 覆盖的 7 个边界场景：
 
 ## 快速开始
 
+顺序不能乱：`app/deploy.yaml` 里带 `Namespace: faultlab`，
+而 CRD 的示例、RBAC 的 ServiceAccount 都落在那个命名空间里。
+
 ```bash
-# 1) 装 CRD 和 RBAC
-kubectl apply -f config/crd/
-kubectl apply -f config/rbac/
-
-# 2) 起 controller（集群外，用本机 kubeconfig）
-go run ./cmd/manager
-
-# 3) 部署被测服务（app/ 里那个 385 行的探测服务）
+# 1) 先建命名空间 + 部署被测服务（3 副本探测服务，385 行）
 kubectl apply -f app/deploy.yaml
+kubectl -n faultlab rollout status deploy/probe
+
+# 2) 装 CRD
+kubectl apply -f config/crd/
+kubectl get crd resiliencetests.resilience.faultlab.io
+
+# 3) 起 controller
+#    ⚠️ 集群外跑（最常见）：用你自己的 kubeconfig，走的是你的权限，
+#       所以【不需要】apply config/rbac/ —— 那是给集群内 ServiceAccount 用的。
+go run ./cmd/manager &
 
 # 4) 跑一个实验
 kubectl apply -f config/samples/01-tolerates-latency.yaml
-kubectl get rt -w
+kubectl get rt -w        # 期望最终 Phase=Succeeded / Verdict=Passed
 ```
+
+`config/rbac/` 只在**集群内**部署 manager 时才需要，而且要**先**有 `faultlab`
+命名空间（上一步已经建好了）。顺序颠倒会报
+`serviceaccount "resiliencetest-controller" not found` 之类的错。
 
 ---
 
@@ -246,10 +260,13 @@ kubectl get rt -w
 | 限制 | 原因 | 影响 |
 |---|---|---|
 | 临时容器**不能删除** | K8s 特性：`ephemeralContainers` 只支持追加 | 清理靠 `tc qdisc del`，容器本身留到 Pod 重建 |
-| netem 只影响**新建连接**明显 | 已建立 TCP 连接有重传补偿 | 30% 丢包实测错误率只有 12% |
+| netem 只影响**新建连接**明显 | 已建立 TCP 连接有重传补偿 | 30% 丢包实测错误率只有 1%（98 个样本里 1 个），但 P99 涨到 2.7s |
 | 需要 K8s 1.25+ | 临时容器 GA 版本 | 更老的集群要降级到 privileged DaemonSet |
-| `isNoPodsErr` 靠字符串匹配 | inject 包没导出哨兵错误 | 文案改动会静默破坏「Pod 已不存在」的判断 |
-| CRD 手写，非 controller-gen 生成 | 阶段 1 未引入工具链 | `types.go` 和 yaml 可能脱节，靠测试兜 |
+| `isNoPodsErr` 靠字符串匹配 | inject 包没导出哨兵错误 | 文案改动会静默破坏「Pod 已不存在」的判断；`internal/controller/faultops.go` 有注释说明 |
+| CRD 手写，非 controller-gen 生成 | 阶段 1 未引入工具链 | `types.go` 和 yaml 可能脱节，靠 `probe/crd_schema_test.go` 加 envtest 装 CRD 兜 |
+| manager **没有 Deployment 清单** | 部署产物尚未做 | 只能集群外 `go run`，或自己写 Deployment（RBAC 已备好） |
+| `internal/collect` 只接在 CLI 路径 | CR 路径不落证据包 | 实验结束只有 `status`，没有 Event/Pod 快照存档 |
+| `fault.type` 只有 netem / podkill | CRD enum 未含 cpu | CLI 支持 `inject cpu`，CR 里还不能用 |
 
 ---
 
@@ -280,11 +297,14 @@ CR 的语义是**期望状态**（声明式、天然幂等）；多阶段是**�
 
 对同一个探测服务（3 副本，10 QPS，60s，单并发）注入不同故障后实测，已排除 warmup：
 
-| 场景 | 样本 | 成功率 | P50 | P90 | P99 | Max | 均值 |
+| 场景 | 成功/总数 | 成功率 | P50 | P90 | P99 | Max | 均值 |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| baseline（无故障） | 501 | 100% | 0.78ms | 1.10ms | 1.68ms | 6.96ms | 0.85ms |
-| delay 200ms | 111 | 100% | 401.49ms | 401.90ms | 402.85ms | 409.28ms | 401.61ms |
-| loss 30% | 98 | 99.0% | 202.08ms | 1239.35ms | 2256.42ms | 2702.93ms | 458.02ms |
+| baseline（无故障） | 501 / 501 | 100% | 0.78ms | 1.11ms | 1.71ms | 6.96ms | 0.85ms |
+| delay 200ms | 111 / 111 | 100% | 401.49ms | 401.91ms | 402.85ms | 409.28ms | 401.61ms |
+| loss 30% | 97 / 98 | 99.0% | 202.43ms | 1248.22ms | 2702.93ms | 2702.93ms | 458.02ms |
+
+> 分位数只统计**成功的样本**（失败/超时没有有意义的延迟），口径与
+> `internal/probe/aggregate.go` 一致：最近秩 `ceil(p×N)`，取排序后第 `ceil(pN)` 个。
 
 三个值得说明的观察：
 
@@ -294,7 +314,7 @@ CR 的语义是**期望状态**（声明式、天然幂等）；多阶段是**�
 
 **② 丢包会转化成延迟，而不是错误。** 注入 30% 丢包后：
 - 成功率只降到 99.0%（98 个样本里 1 个失败）
-- 但 P99 从 1.68ms 涨到 **2256ms**（约 1300 倍）
+- 但 P99 从 1.71ms 涨到 **2702.93ms**（约 1580 倍）
 
 原因是 **TCP 重传补偿**：包丢了会重传，用户端感知到的是「慢」而不是「错」。
 这记录了一个真实的认知边界 —— **`tc netem` 的丢包率不等于用户感知的错误率。**
@@ -304,8 +324,13 @@ CR 的语义是**期望状态**（声明式、天然幂等）；多阶段是**�
 delay200 只有 111 个样本，P99 实际上接近最大值。这也是为什么 status 里
 同时存 `sampleCount` 和 `successCount`/`failureCount` —— 只看比率会被分母骗。
 
-> 复现方式：`measure.sh` 采样 → `stats.sh` 聚合（脚本在私有仓库的 `scripts/`，
-> 分位数口径与 `internal/probe/aggregate.go` 一致：最近秩 `ceil(p×N)`）。
+> **复现方式**：`measure.sh` 采样（60s / 0.1s 间隔 ≈ 10 QPS / 单并发 / 首 5 条预热）
+> → 聚合按 `internal/probe/aggregate.go` 的最近秩口径计算。原始 CSV 与采集脚本
+> 放在私有仓库（`scripts/`、`result/`），这里只放结论。
+>
+> ⚠️ 私有的 `stats.sh` 用的是 `int(n×p)` 向下取整，比最近秩**少取一档**，
+> 所以同一份 CSV 两个工具会差一点（baseline P90：1.10 vs 1.11）。
+> 上表以 `aggregate.go` 为准 —— 最近秩是分位数的正确定义，脚本那个是历史实现。
 
 ---
 
