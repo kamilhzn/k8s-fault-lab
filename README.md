@@ -267,6 +267,7 @@ kubectl get rt -w        # 期望最终 Phase=Succeeded / Verdict=Passed
 | manager **没有 Deployment 清单** | 部署产物尚未做 | 只能集群外 `go run`，或自己写 Deployment（RBAC 已备好） |
 | `internal/collect` 只接在 CLI 路径 | CR 路径不落证据包 | 实验结束只有 `status`，没有 Event/Pod 快照存档 |
 | `fault.type` 只有 netem / podkill | CRD enum 未含 cpu | CLI 支持 `inject cpu`，CR 里还不能用 |
+| 临时容器 `targetContainerName` 写死为 `probe` | 见 `internal/inject/netem.go` | 被测 Deployment 的容器名不叫 `probe` 时注入会失败（应改为按 spec 取，是个已知待办） |
 
 ---
 
