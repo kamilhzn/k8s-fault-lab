@@ -8,6 +8,10 @@
 
 *监控与操作台：集群状态、工作负载的期望 vs 实际、每条韧性承诺在故障期间是否成立，并可直接发起一次验证。*
 
+![AI 运维](web/docs/aiops.png)
+
+*AI 运维：异常检测 → 自动取证 → 模型分析 → 白名单修复 → 事件报告。*
+
 ---
 
 ## 这是什么
@@ -76,6 +80,7 @@ probe-tolerates-200ms    Succeeded   Passed    72s
 | **实验** | 每个实验是 Passed / Failed / Inconclusive / Invalid，可按结论筛选 |
 | **承诺账本** | 把所有 hypothesis 摊平：哪些被证明、哪些只是「还没跑」 |
 | **集群** | 节点容量、命名空间、工作负载的 desired/ready、Pod 与事件 |
+| **AI 运维** | 自动检测异常、截取证据、模型分析、受控修复，并生成可下载的事件报告 |
 
 <img src="web/docs/run.png" alt="运行实验：选目标、写承诺、定故障" width="760">
 
@@ -99,6 +104,96 @@ go run ./cmd/manager
 <https://kamilhzn.github.io/k8s-fault-lab/>
 
 数据契约、目录和设计取舍见 [`web/README.md`](web/README.md)。
+
+---
+
+## AI 运维：告警 → 证据 → 分析 → 修复 → 报告
+
+<img src="web/docs/aiops-detail.png" alt="AI 运维详情：诊断、修复计划与事件报告" width="760">
+
+控制台新增「AI 运维」页：detector 定时扫描指定 namespace 的异常，
+在告警时刻**自动截取证据**，交给 LLM（未配置时回退规则引擎）分析，
+按白名单工具执行修复，最后生成可下载的 Markdown 事件报告。
+
+### 四条设计边界
+
+**1. 把演练环境当成真实业务场景。**
+detector 看的是工作负载本身：CrashLoopBackOff / ContainerError / OOMKilled /
+NotReady / Pending / DeploymentUnavailable / NodeNotReady。
+ResilienceTest 只是证据的一部分，不是触发条件；只有「已确认违反假设」的实验
+才会额外生成一条事件，让 AI 判断是否 stop 实验。这样 AIOps 的逻辑不依赖
+这个项目自己的实验，换成真实业务 namespace 也能跑。
+
+**2. 证据由系统截取，模型不持有 Kubernetes client。**
+告警发生时，平台冻结一份 Evidence：目标 Deployment 的 desired/ready/available、
+Pod 与容器状态、最近 30 条 Event、容器日志尾部（单条 4 KiB、总量 16 KiB）、
+关联实验与 baseline/duringFault 指标。模型收到的就是这份 JSON，
+prompt 明确要求「证据已冻结，不要请求补充数据」——**没有 tool call，也没有
+让模型自己跑 kubectl 的回路**。这样报告可复现，延迟和 API Server 压力也可控。
+
+**3. 修复只走白名单工具，默认人工确认。**
+
+| 工具 | 风险 | 自动执行 | 说明 |
+|---|---|---|---|
+| `restart_deployment` | low | ✅ | 给 Pod 模板加 restartedAt，滚动重启 |
+| `delete_pod` | low | ✅ | 删除异常 Pod，由 ReplicaSet 重建 |
+| `rollback_deployment` | medium | ❌ | 回滚到上一个 ReplicaSet 模板 |
+| `scale_deployment` | medium | ❌ | 1–20 副本范围内调整 |
+| `stop_resilience_test` | low | ✅ | 删除实验，finalizer 撤销故障 |
+| `noop` | low | ✅ | 只记录结论，不改集群 |
+
+服务端会再次校验：工具必须在目录内、namespace 必须在 `-ai-namespaces`
+白名单、资源名必须等于事件 target 或出现在证据里。默认 `-ai-auto-remediate=false`，
+只有 low risk + 显式开启才自动执行；回滚/扩缩容永远需要人工批准。
+
+**4. 报告是能带走的交付物。**
+每次分析生成 Markdown 报告（摘要、影响与时间线、证据、根因、处置、验证、
+后续建议、模型/Token/Prompt 元数据），同时保存 JSON。页面可直接阅读/下载，
+文件落在 `~/.faultlab/aiops/`；dashboard 重启后历史报告还在。
+
+### 生命周期
+
+```text
+Detect（连续 2 次确认）
+  → Incident（按 target 去重，5 分钟冷却）
+  → EvidenceCollector（冻结证据）
+  → LLMAnalyzer / rules fallback
+  → Policy（白名单 + 目标归属 + 风险级别）
+  → 人工批准 / 低风险自动执行
+  → Verify（观察窗口）
+  → Resolved + 报告
+```
+
+事件按 **target**（namespace + kind + name）聚合，而不是按 reason：
+同一个 CrashLoop 不会先开一条 NotReady、再开一条 ContainerError。
+连续 2 次扫描命中才建事件，避免一次瞬时抖动刷屏；连续 2 个扫描周期
+未再命中则自动恢复。整个状态机在 `fl/internal/aiops/engine.go`。
+
+### 配置模型
+
+```bash
+export FAULTLAB_AI_API_KEY=sk-...
+export FAULTLAB_AI_BASE_URL=https://api.deepseek.com/v1
+export FAULTLAB_AI_MODEL=deepseek-chat
+
+cd fl
+go run ./cmd/dashboard -addr :9090 -ai-namespaces faultlab -ai-interval 15s
+# 可选：只自动执行低风险动作
+# go run ./cmd/dashboard -ai-auto-remediate
+```
+
+任何 OpenAI-compatible `/v1/chat/completions` 服务都可以接：DeepSeek、
+OpenAI、vLLM、Ollama（key 可填任意占位符）。**没有 API Key 也能跑**：
+自动回退到规则引擎，报告和 UI 会明确标注 `source=rules`，不会伪装成模型输出。
+
+API：
+
+- `GET /api/v1/aiops`：状态 + 事件列表；
+- `GET /api/v1/incidents/{id}`：完整证据/诊断/报告；
+- `GET /api/v1/incidents/{id}/report`：下载 Markdown；
+- `POST /api/v1/aiops/scan`：立即巡检；
+- `POST /api/v1/incidents/{id}/actions`：批准动作；
+- `POST /api/v1/incidents/{id}/ignore` / `reanalyze`：降噪 / 重新分析。
 
 ---
 
@@ -192,6 +287,22 @@ P99 差 0.03ms（1.71 vs 1.68）—— 数值小，但向下取整在
 控制台（`cmd/dashboard`）是旁路视图：直接 List API Server，不注册 informer、
 不参与状态机；写操作只创建/删除 ResilienceTest —— 它挂了不影响任何正在跑的实验。
 
+AIOps 也跑在 dashboard 进程里，但和实验状态机完全解耦：
+
+```text
+Detector ──► EvidenceCollector ──► LLM / rules ──► Action policy ──► Executor
+   │              │                                      │
+   └── 2 次确认 ───┘                                      └── restart / rollback /
+                                                              delete / stop / scale
+                                      │
+                                      ▼
+                              Incident + Markdown report
+                              ~/.faultlab/aiops/{id}.json/.md
+```
+
+它没有新增 CRD：事件是 append-only 的运营记录，证据含日志、体积不可控，
+放 etcd 反而会放大 API Server 写入；文件存储让报告可以脱离集群直接下载。
+
 ### 代码结构（一个文件一件事）
 
 ```
@@ -219,6 +330,7 @@ fl/
     │   ├── runtime.go     manager 注册 / 事件过滤 / requeue
     │   └── observe_helpers.go  纯函数（可脱离 K8s 测试）
     ├── dashboard/         快照采集 / 创建与停止实验 / 静态托管 / demo 回退
+    ├── aiops/             AIOps：检测 / 证据 / LLM / 白名单修复 / 报告 / 引擎
     ├── inject/           故障注入器（netem / podkill / cpu）
     ├── probe/            假设验证器（采样 / 聚合 / CEL 求值）
     ├── collect/          证据采集（Pod / Event / EndpointSlice / Node）
@@ -227,8 +339,9 @@ fl/
 
 web/                      零构建控制台（原生 ES Module + 手写 CSS + demo 快照）
 ├── index.html
-├── assets/               ui.js / views.js / app.js / styles.css
+├── assets/               ui.js / views.js / aiops.js / app.js / styles.css / aiops.css
 ├── demo/snapshot.json    演示数据（时间戳会在浏览器里平移）
+├── demo/aiops.json       AI 运维事件样例（只读）
 └── docs/                 README 截图
 ```
 
@@ -247,7 +360,7 @@ go test ./internal/controller/ -run TestEnvtest -v
 
 | 类型 | 用例数 | 说明 |
 |---|---:|---|
-| 单元测试 | 352 | 纯逻辑，毫秒级，不需要集群（含控制台读/写契约 35 条） |
+| 单元测试 | 378 | 纯逻辑，毫秒级，不需要集群（含 AIOps 25 条、控制台读/写契约 36 条） |
 | envtest | 17（+3 子用例）| 真实 kube-apiserver + etcd，约 12s |
 
 > 不装 envtest 二进制时，17 条 envtest 用例自动 SKIP，`go test ./...` 仍然全绿 ——
@@ -302,6 +415,12 @@ go run ./cmd/manager &
 # 4) 跑一个实验
 kubectl apply -f config/samples/01-tolerates-latency.yaml
 kubectl get rt -w        # 期望最终 Phase=Succeeded / Verdict=Passed
+
+# 5) 起控制台（含 AIOps；未配置模型时自动用规则引擎）
+export FAULTLAB_AI_API_KEY=sk-...          # 可选
+export FAULTLAB_AI_BASE_URL=https://api.deepseek.com/v1
+export FAULTLAB_AI_MODEL=deepseek-chat
+go run ./cmd/dashboard -addr :9090 -ai-namespaces faultlab
 ```
 
 `config/rbac/` 只在**集群内**部署 manager 时才需要，而且要**先**有 `faultlab`
@@ -325,6 +444,11 @@ kubectl get rt -w        # 期望最终 Phase=Succeeded / Verdict=Passed
 | 临时容器 `targetContainerName` 写死为 `probe` | 见 `internal/inject/netem.go` | 被测 Deployment 的容器名不叫 `probe` 时注入会失败（应改为按 spec 取，是个已知待办） |
 | 控制台默认监听 `127.0.0.1:9090` 且**没有鉴权**，但可以创建/删除实验 | 定位是本机 / 内网的受控面板 | 用 `-addr :9090` 放开到局域网前必须加边界防护；GitHub Pages 上只有只读演示数据 |
 | 控制台快照缓存 2s、前端轮询 10s | 刻意不用 watch / WebSocket | 大集群高频刷新会给 apiserver 压力；实验室规模无感 |
+| AIOps 未配置模型时用规则引擎 | 不把无模型包装成「AI 结论」 | 报告会标注 `source=rules`；语义级根因需要配置 `FAULTLAB_AI_API_KEY` |
+| AIOps 事件存本地文件 | 单 dashboard 实例，无 HA | 多副本需要换对象存储/ConfigMap；dashboard 重启不丢已落盘报告 |
+| 证据日志只截断、不脱敏 | 4 KiB/条、16 KiB/事件，避免把日志全量送外部模型 | 不要把含密钥/个人数据的日志接入；生产需要额外 redaction |
+| AIOps 是单轮分析，没有 tool loop | 证据冻结保证可复现与低延迟 | 模型不能自行补查；需要更多信息时人工点「重新分析」 |
+| 没有 metrics-server / Prometheus 时序 | 不依赖非默认组件 | 证据是告警时刻的 point-in-time 快照，趋势要另接监控系统 |
 
 ---
 
@@ -348,6 +472,19 @@ CR 的语义是**期望状态**（声明式、天然幂等）；多阶段是**�
 为了「架构纯洁」去重写已经充分测试的代码，风险大于收益。
 
 这是**有意识的取舍**：降低改造风险优先于架构一致性。
+
+### 为什么不让模型自己调 kubectl / 做多轮 tool call？
+
+因为这会同时牺牲三件事：**可复现、延迟、权限**。
+
+- 证据如果由模型自己查，两次分析看到的集群状态不同，报告无法复盘；
+- 每次 tool call 都是一次 API Server 往返，告警风暴时会把控制面压得更糟；
+- 模型一旦持有 kubeconfig，它能查的东西就远超过一次诊断需要。
+
+所以这里把职责拆开：**平台负责取证（Read）和白名单执行（Write），模型只做
+判断和选动作**。模型输出的是结构化 JSON（summary/rootCause/actions），
+服务端再校验 namespace、资源归属和风险级别。代价是模型不能自己补查，
+但这个代价换来的是可审计、可回滚、可复现。
 
 ---
 

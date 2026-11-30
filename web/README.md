@@ -1,6 +1,7 @@
 # FaultLab Console
 
-> `k8s-fault-lab` 的监控与操作台：把 ResilienceTest 的「期望」和「实测」放在同一屏，并能声明、启动、停止实验。
+> `k8s-fault-lab` 的监控与操作台：把 ResilienceTest 的「期望」和「实测」放在同一屏，并能声明、启动、停止实验；
+> 同时提供 AI 运维闭环：异常检测 → 自动取证 → 模型分析 → 白名单修复 → 事件报告。
 
 ![总览](docs/overview.png)
 
@@ -65,6 +66,28 @@
 
 ![集群](docs/cluster.png)
 
+### AI 运维
+
+![AI 运维](docs/aiops.png)
+
+detector 每 `-ai-interval` 扫描一次 `-ai-namespaces`，检测
+CrashLoopBackOff / ContainerError / OOMKilled / NotReady / Pending /
+DeploymentUnavailable / NodeNotReady；连续 2 次命中才创建事件。
+告警时刻冻结证据包（Deployment、Pod、Event、日志尾部、关联实验），
+交给 OpenAI-compatible 模型分析；未配置 key 时回退规则引擎并在报告里标注。
+
+- 列表：严重度、目标、根因、状态、置信度、待确认动作数；
+- 详情：AI 诊断、证据、修复计划（可勾选动作）、完整 Markdown 报告；
+- 操作：立即巡检、批准修复、忽略、重新分析、下载 `.md`；
+- 边界：证据由服务端截取，模型不持有 K8s client；修复只走白名单工具，
+  namespace/目标归属/风险级别在服务端再次校验；默认人工确认。
+- 演示模式（`-demo` 或 GitHub Pages）读取 `demo/aiops.json`，
+  只读展示，不会调用真实集群。
+
+修复工具：`restart_deployment` / `delete_pod` / `rollback_deployment` /
+`scale_deployment` / `stop_resilience_test` / `noop`。
+自动执行只允许 low risk，且需要显式 `-ai-auto-remediate`。
+
 ---
 
 ## 启动
@@ -123,6 +146,17 @@ web/ 是零构建的静态目录，直接托管即可：
 | -kubeconfig | 空 | 显式指定 kubeconfig |
 | -demo | false | 强制演示模式，完全不连集群；只读 |
 | -demo-fallback | false | 集群不可达时回退演示数据（默认关闭） |
+| -aiops | true | 启用 AIOps 检测/取证/分析/修复/报告 |
+| -ai-interval | 20s | 扫描间隔；连续 2 次命中才建事件 |
+| -ai-namespaces | faultlab | AIOps 允许检测和操作的 namespace，逗号分隔 |
+| -ai-auto-remediate | false | 自动执行 low risk 动作；回滚/扩缩容仍需人工 |
+| -ai-data-dir | ~/.faultlab/aiops | JSON + Markdown 报告目录 |
+| -ai-base-url | https://api.deepseek.com/v1 | OpenAI-compatible base URL（也可用环境变量） |
+| -ai-model | deepseek-chat | 模型名（也可用 FAULTLAB_AI_MODEL） |
+| -ai-restart-threshold | 5 | 容器重启次数达到多少算异常 |
+
+AI Key 只从环境变量读（避免出现在 `ps` 里）：`FAULTLAB_AI_API_KEY`。
+没有 key 时自动回退规则引擎，报告标注 `source=rules`。
 
 ---
 
@@ -186,6 +220,54 @@ dashboard 不做直接清理；删除请求返回 200 后，CR 可能短暂处�
 
 返回 `{"status":"ok","mode":"live|demo","writable":true,"time":"..."}`。
 
+### GET /api/v1/aiops
+
+返回运营状态 + 事件摘要列表（不携带日志正文）：
+
+```json
+{
+  "status": {
+    "enabled": true, "mode": "live", "provider": "rules",
+    "model": "deepseek-chat", "hasApiKey": false,
+    "autoRemediate": false, "namespaces": ["faultlab"],
+    "intervalSeconds": 20, "counts": {"total": 1, "open": 1, "awaiting": 1}
+  },
+  "incidents": [
+    {"id": "INC-...", "severity": "critical", "status": "awaiting_approval",
+     "target": {"kind": "Deployment", "namespace": "faultlab", "name": "crash"},
+     "summary": "...", "pendingActions": 1}
+  ]
+}
+```
+
+### GET /api/v1/incidents/{id}
+
+完整事件：alerts、evidence、diagnosis、actions、report。
+
+### GET /api/v1/incidents/{id}/report
+
+下载 Markdown 报告，`Content-Type: text/markdown`。
+
+### POST /api/v1/aiops/scan
+
+立即巡检。demo 模式返回 409。
+
+### POST /api/v1/incidents/{id}/actions
+
+批准并执行动作：
+
+```json
+{"actionIds": ["a1"]}
+```
+
+返回 202；动作异步执行，客户端轮询事件详情。服务端会再次做白名单、
+namespace、目标归属与风险级别校验。
+
+### POST /api/v1/incidents/{id}/ignore / reanalyze
+
+ignore 接收 `{"reason":"..."}`；reanalyze 用最新证据重新分析。
+两者都是 200/202，demo 模式 409。
+
 ---
 
 ## 目录
@@ -193,17 +275,21 @@ dashboard 不做直接清理；删除请求返回 200 后，CR 可能短暂处�
     web/
     ├── index.html          应用外壳（导航 / 顶栏 / 挂载点）
     ├── assets/
-    │   ├── styles.css      设计令牌 + 全部样式
+    │   ├── styles.css      设计令牌 + 基础样式
+    │   ├── aiops.css       AI 运维页样式
     │   ├── ui.js           格式化、徽章、阶段管道、环形图
     │   ├── views.js        总览 / 实验 / 承诺 / 集群 / 详情
+    │   ├── aiops.js        AI 运维列表 / 事件详情 / 安全 Markdown
     │   └── app.js          请求、降级、hash 路由、筛选、自动刷新
     ├── demo/
-    │   └── snapshot.json   固定演示快照（时间戳会在浏览器里平移）
+    │   ├── snapshot.json   固定演示快照（时间戳会在浏览器里平移）
+    │   └── aiops.json      AI 运维事件样例（只读）
     └── docs/               README 用的截图
 
 后端在 fl/cmd/dashboard 与 fl/internal/dashboard：
 
     fl/cmd/dashboard/main.go             启动、flag、优雅退出
+    fl/internal/aiops/                   检测 / 证据 / LLM / 修复 / 报告 / 引擎
     fl/internal/dashboard/snapshot.go    List 集群 → DTO（含降级 warning）
     fl/internal/dashboard/actions.go     创建 / 删除 ResilienceTest + 输入校验
     fl/internal/dashboard/server.go      静态托管 + 读 / 写 JSON API + demo 回退
@@ -216,7 +302,7 @@ dashboard 不做直接清理；删除请求返回 200 后，CR 可能短暂处�
 公开仓库的第一读者是面试官：clone 下来应该能直接看，而不是先 npm install
 等三分钟。原生 ES Module + 手写 CSS 没有依赖、没有供应链、没有构建产物，
 GitHub Pages 可以直接托管。代价是没有虚拟列表、没有组件库，页面多了要自己维护 ——
-对这个规模（4 个视图 + 1 个详情）是划算的。
+对这个规模（6 个视图 + 1 个详情）是划算的。
 
 **为什么写操作只做 CR 创建/删除？**
 故障必须有 spec（目标、假设、持续时间），否则结论无法归因；撤销也必须走
@@ -237,6 +323,22 @@ snapshot.json 里的时间是固定的。直接打开会显示「300 天前」�
 需要画的只有：横向对比条、环形占比、阶段管道。手写 CSS/SVG 总共几百行，
 换来零依赖和完全可控的视觉；引入 ECharts 会让「clone 即看」变成「先装依赖」。
 
+**为什么 AI 分析不让模型自己调工具？**
+模型如果自己 List/Logs，会出现三个问题：同一事件两次分析看到的集群不同、
+告警风暴时 API Server 被二次压垮、模型持有的权限远超诊断所需。
+所以平台先冻结 Evidence，模型只做判断和选动作；写操作再由服务端按
+namespace/目标归属/风险级别复核。代价是不能自动补查，但换来可复现和可审计。
+
+**为什么事件按 target 而不是 reason 聚合？**
+同一个 CrashLoop 会先表现为 NotReady、再变成 ContainerError/CrashLoopBackOff。
+按 reason 建事件会把一条故障拆成三条，运营视图直接失效。所以 dedup key 用
+namespace + kind + name，连续 2 次扫描确认后才建事件，5 分钟内不重复开。
+
+**为什么 AIOps 不新增 CRD？**
+事件是 append-only 运营记录，证据里含日志，单个对象可能几十 KB；
+放 etcd 会放大 API Server 写入，也不适合直接下载 Markdown。文件存储让
+报告脱离集群也能看；要集群化时替换 Store 即可。
+
 ---
 
 ## 已知边界
@@ -249,3 +351,9 @@ snapshot.json 里的时间是固定的。直接打开会显示「300 天前」�
 - 演示模式只读：GitHub Pages / `-demo` 下「运行实验」页会明确提示不可写入。
 - 控制台只创建 / 删除 ResilienceTest，真正的注入和恢复由 controller 完成；
   controller 不在线时实验会停在 Pending。
+- AIOps 默认人工确认；开启 `-ai-auto-remediate` 也只自动执行 low risk，
+  回滚/扩缩容必须人工。
+- 证据日志只做 4 KiB/条、16 KiB/事件的截断，不做脱敏；不要把含密钥的日志接入。
+- AIOps 事件存本地 `~/.faultlab/aiops`，单 dashboard 实例；多副本需换 Store。
+- 未配置模型 key 时回退规则引擎，报告标注 `source=rules`；语义级根因需要模型。
+- 证据是告警时刻的 point-in-time 快照，没有 Prometheus 时序；趋势分析要另接监控。
