@@ -6,10 +6,10 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070a10">
   <title>FaultLab · 韧性验证控制台</title>
-  <meta name="description" content="FaultLab 是假设驱动的 K8s 韧性验证工具。这个只读控制台可视化集群状态、工作负载的期望/实际副本，以及每条韧性承诺在故障期间是否成立。">
+  <meta name="description" content="FaultLab 是假设驱动的 K8s 韧性验证工具。这个控制台可视化集群状态、工作负载的期望/实际副本，并可以声明、启动、停止 ResilienceTest。">
   <meta property="og:type" content="website">
   <meta property="og:title" content="FaultLab · 韧性验证控制台">
-  <meta property="og:description" content="把 ResilienceTest 的期望（hypothesis）与实测（baseline / duringFault）放在同一屏的只读控制台。">
+  <meta property="og:description" content="把 ResilienceTest 的期望（hypothesis）与实测（baseline / duringFault）放在同一屏，并可启动 / 停止实验的控制台。">
   <meta property="og:url" content="https://kamilhzn.github.io/k8s-fault-lab/">
   <meta property="og:image" content="https://kamilhzn.github.io/k8s-fault-lab/docs/overview.png">
   <meta property="og:image:alt" content="FaultLab 控制台总览：节点、Pod、承诺成立率与进行中的实验">
@@ -49,6 +49,12 @@
           </svg>
           <span>实验</span>
         </a>
+        <a href="#/run" data-nav="run">
+          <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"/><path d="m10 8 6 4-6 4V8Z"/>
+          </svg>
+          <span>运行</span>
+        </a>
         <a href="#/commitments" data-nav="commitments">
           <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3 4.5 6v6c0 4.4 3.1 7.6 7.5 9 4.4-1.4 7.5-4.6 7.5-9V6L12 3Z"/><path d="m9 12 2 2 4-4"/>
@@ -69,7 +75,7 @@
           <span class="chip-line"><span class="live-dot"></span><b>正在连接…</b></span>
           <span class="chip-sub">kubeconfig</span>
         </div>
-        <p class="sidebar-note">只读控制台，不会修改集群。<br>写操作仍然只走 kubectl 与 CLI。</p>
+        <p class="sidebar-note">可创建 / 停止 ResilienceTest；<br>故障注入与恢复由 controller 执行。</p>
       </div>
     </aside>
 

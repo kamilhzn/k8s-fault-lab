@@ -16,7 +16,10 @@
 //    没有 npm install、没有打包产物；静态服务器直接托管 web/，
 //    本地用 go run ./cmd/dashboard 或任意静态文件服务器都能跑。
 
-import { renderOverview, renderExperiments, renderCommitments, renderCluster, renderExperimentDetail } from "./views.js";
+import {
+  renderOverview, renderExperiments, renderCommitments, renderCluster,
+  renderExperimentDetail, renderRun, RUN_TEMPLATES, hypothesisRowHtml,
+} from "./views.js";
 import { fmtRelative, icon, parseDate } from "./ui.js";
 
 const state = {
@@ -88,11 +91,16 @@ function normalize(raw, fallbackReason) {
     nodesReady: data.nodes.filter((n) => n.ready).length,
     pods: data.pods.length,
     podsRunning: data.pods.filter((p) => p.phase === "Running").length,
+    podsReady: data.pods.filter((p) => p.ready).length,
     podsPending: data.pods.filter((p) => p.phase === "Pending").length,
     podsFailed: data.pods.filter((p) => p.phase === "Failed").length,
     namespaces: data.namespaces.length,
     deployments: data.deployments.length,
   };
+  // 兼容旧快照 / 静态 demo：没有 podsReady 时从 Pod.ready 现算。
+  if (typeof data.summary.podsReady !== "number") {
+    data.summary.podsReady = data.pods.filter((p) => p.ready).length;
+  }
   data.experiments = (data.experiments || []).map((exp) => {
     const out = Object.assign({}, exp);
     out.spec = out.spec || { target: {}, hypothesis: [], fault: {} };
@@ -155,20 +163,28 @@ async function load(options) {
       showToast("刷新失败，继续显示上次的快照", "warn");
       return;
     }
+    // 只有 404 才回退演示快照：这是纯静态托管（GitHub Pages /
+    // python -m http.server）的正常形态。503 / 网络错误说明「控制台在，
+    // 但集群连不上」，此时必须报错，绝不能用演示数据假装集群正常 ——
+    // 尤其这个控制台现在可以创建实验，数据源必须诚实。
+    if (!apiError || apiError.status !== 404) {
+      state.error = "无法连接集群：" + String((apiError && apiError.message) || apiError) +
+        "。请确认 kubeconfig 指向可用集群；如需查看演示数据，请显式用 -demo 启动。";
+      state.loading = false;
+      if (btn) btn.classList.remove("is-spinning");
+      render();
+      return;
+    }
     try {
       const raw = await fetchJSON("./demo/snapshot.json");
-      // 纯静态托管（GitHub Pages / python -m http.server）下 /api 必然 404。
-      // 这不是故障，而是一种正常部署形态：用默认的「演示快照」文案，
-      // 不要把它写成「无法访问 API」吓跑第一次打开页面的读者。
-      const reason = apiError && apiError.status === 404 ? null : String(apiError.message || apiError);
-      state.snapshot = normalize(raw, reason);
+      state.snapshot = normalize(raw, null);
       state.source = "demo";
-      state.fallbackReason = reason;
+      state.fallbackReason = null;
       state.refreshError = null;
       state.error = null;
       state.lastLoaded = Date.now();
     } catch (demoError) {
-      state.error = "无法加载数据：" + String(apiError.message || apiError) +
+      state.error = "无法加载数据：" + String((apiError && apiError.message) || apiError) +
         "；内置演示快照也不可用：" + String(demoError.message || demoError);
       state.loading = false;
       if (btn) btn.classList.remove("is-spinning");
@@ -201,6 +217,7 @@ function parseRoute() {
     }
     return { name: "experiments" };
   }
+  if (parts[0] === "run") return { name: "run" };
   if (parts[0] === "commitments") return { name: "commitments" };
   if (parts[0] === "cluster") return { name: "cluster" };
   return { name: "notfound" };
@@ -236,6 +253,7 @@ function render(options) {
   let html = "";
   if (route.name === "overview") html = renderOverview(state);
   else if (route.name === "experiments") html = renderExperiments(state);
+  else if (route.name === "run") html = renderRun(state);
   else if (route.name === "commitments") html = renderCommitments(state);
   else if (route.name === "cluster") html = renderCluster(state);
   else if (route.name === "experiment") html = renderExperimentDetail(state, route.ns, route.exp);
@@ -273,8 +291,9 @@ function renderSkeleton() {
 
 function renderError() {
   return '<div class="error-state">' + icon("alert", 34) +
-    "<h2>无法加载数据</h2><p>" + escape(state.error) + "</p>" +
-    '<p class="error-hint">试试：<code>go run ./cmd/dashboard -demo</code></p>' +
+    "<h2>无法连接集群</h2><p>" + escape(state.error) + "</p>" +
+    '<p class="error-hint">控制台不会自动切到演示数据。确认 kubeconfig 后重试；<br>' +
+      "只想看演示 UI 的话，显式启动：<code>go run ./cmd/dashboard -demo</code></p>" +
     '<button type="button" class="btn" data-action="refresh">' + icon("refresh", 15) + " 重新加载</button></div>";
 }
 
@@ -295,6 +314,7 @@ function escape(value) {
 // 避免同一屏出现两个一模一样的标题（视觉噪音）。
 const PAGE_META = {
   overview: ["OVERVIEW", "总览"],
+  run: ["RUN EXPERIMENT", "运行"],
   experiments: ["EXPERIMENTS", "实验"],
   commitments: ["COMMITMENTS", "承诺"],
   cluster: ["CLUSTER", "集群"],
@@ -360,7 +380,7 @@ function updateChrome() {
 
   const footer = document.getElementById("foot-meta");
   if (footer) {
-    footer.innerHTML = "FaultLab · 只读控制台 · " +
+    footer.innerHTML = "FaultLab · 韧性控制台 · " +
       (state.lastLoaded ? "快照更新于 " + escape(fmtRelative(new Date(state.lastLoaded).toISOString())) : "等待数据");
   }
 
@@ -374,7 +394,8 @@ function buildBanners(s) {
       ? "无法访问 /api/v1/snapshot（" + state.fallbackReason + "），已加载内置演示快照。"
       : "当前展示内置演示快照（web/demo/snapshot.json），不会连接真实集群。");
     items.push('<div class="banner banner--demo">' + icon("flask", 17) +
-      '<div class="banner-text"><strong>演示数据</strong><span>' + escape(note) + "</span></div>" +
+      '<div class="banner-text"><strong>演示数据 · 不可写入</strong><span>' + escape(note) +
+      " 演示模式只能浏览，不能创建或停止实验。</span></div>" +
       '<code class="banner-code">go run ./cmd/dashboard</code></div>');
   }
   if (state.refreshError) {
@@ -489,6 +510,204 @@ async function copyText(text) {
   showToast("已复制到剪贴板");
 }
 
+// ---------- 写操作 ----------
+
+async function apiWrite(method, url, body) {
+  const opts = {
+    method,
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+  };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch (err) { /* 非 JSON 错误页 */ }
+  }
+  if (!res.ok) {
+    const message = (data && (data.error || data.message)) || ("HTTP " + res.status);
+    throw new Error(message);
+  }
+  return data || {};
+}
+
+function showRunError(message) {
+  const box = document.getElementById("run-error");
+  if (!box) {
+    showToast(message, "warn");
+    return;
+  }
+  box.textContent = message;
+  box.hidden = false;
+  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function clearRunError() {
+  const box = document.getElementById("run-error");
+  if (box) {
+    box.hidden = true;
+    box.textContent = "";
+  }
+}
+
+function formValue(form, selector) {
+  const el = form.querySelector(selector);
+  return el ? String(el.value || "").trim() : "";
+}
+
+function syncFaultFields() {
+  const select = document.getElementById("run-fault-type");
+  const type = select ? select.value : "netem";
+  const netem = document.querySelector("[data-fault-netem]");
+  const podkill = document.querySelector("[data-fault-podkill]");
+  if (netem) netem.hidden = type !== "netem";
+  if (podkill) podkill.hidden = type !== "podkill";
+}
+
+function applyRunTemplate(key) {
+  const tpl = RUN_TEMPLATES[key];
+  if (!tpl) return;
+  const set = (id, value) => {
+    const el = document.getElementById(id);
+    if (el) el.value = value;
+  };
+  set("run-duration", tpl.duration);
+  set("run-fault-type", tpl.fault.type);
+  if (tpl.fault.type === "netem") {
+    set("run-delay", tpl.fault.delay || "");
+    set("run-jitter", tpl.fault.jitter || "");
+    set("run-loss", String(tpl.fault.loss || 0));
+  } else {
+    set("run-grace", String(tpl.fault.gracePeriod || 30));
+  }
+  const box = document.getElementById("run-hypotheses");
+  if (box) box.innerHTML = tpl.hypotheses.map(hypothesisRowHtml).join("");
+  syncFaultFields();
+}
+
+function addHypothesisRow() {
+  const box = document.getElementById("run-hypotheses");
+  if (!box) return;
+  box.insertAdjacentHTML("beforeend", hypothesisRowHtml({ name: "", expression: "" }));
+  const inputs = box.querySelectorAll("[data-hyp-name]");
+  if (inputs.length) inputs[inputs.length - 1].focus();
+}
+
+function collectHypotheses(form) {
+  return Array.from(form.querySelectorAll("[data-hypothesis-row]"))
+    .map((row) => {
+      const name = row.querySelector("[data-hyp-name]");
+      const expr = row.querySelector("[data-hyp-expr]");
+      return {
+        name: name ? String(name.value).trim() : "",
+        expression: expr ? String(expr.value).trim() : "",
+      };
+    })
+    .filter((h) => h.name || h.expression);
+}
+
+function buildRunRequest(form) {
+  const targetNS = formValue(form, "#run-target-ns");
+  const selector = formValue(form, "#run-target-selector");
+  const name = formValue(form, "#run-name");
+  const faultType = formValue(form, "#run-fault-type");
+  const duration = formValue(form, "#run-duration");
+  const sampleInterval = formValue(form, "#run-sample-interval");
+  const endpoint = formValue(form, "#run-endpoint");
+  const port = Number(formValue(form, "#run-port"));
+  const hypothesis = collectHypotheses(form);
+
+  if (!targetNS) throw new Error("target.namespace 不能为空");
+  if (!selector) throw new Error("target.selector 不能为空");
+  if (!hypothesis.length) throw new Error("至少需要一条承诺");
+  for (const h of hypothesis) {
+    if (!h.name) throw new Error("每条承诺都需要名称");
+    if (!h.expression) throw new Error("每条承诺都需要 CEL 表达式");
+  }
+  if (name && !/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/.test(name)) {
+    throw new Error("实验名称只能包含小写字母、数字和 -");
+  }
+  if (!/^[0-9]+(s|m)$/.test(duration)) throw new Error("持续时间只支持 30s / 1m 这种写法");
+  if (!/^[0-9]+(ms|s)$/.test(sampleInterval)) throw new Error("采样间隔只支持 500ms / 2s 这种写法");
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("端口必须在 1-65535 之间");
+
+  const fault = { type: faultType };
+  if (faultType === "netem") {
+    const delay = formValue(form, "#run-delay");
+    const jitter = formValue(form, "#run-jitter");
+    const loss = Number(formValue(form, "#run-loss") || 0);
+    if (jitter && !delay) throw new Error("设置 jitter 时必须同时设置 delay");
+    if (!delay && !(loss > 0)) throw new Error("netem 至少需要 delay 或 loss 之一");
+    if (delay && !/^[0-9]+ms$/.test(delay)) throw new Error("delay 只支持 200ms 这种写法");
+    if (jitter && !/^[0-9]+ms$/.test(jitter)) throw new Error("jitter 只支持 50ms 这种写法");
+    if (!Number.isFinite(loss) || loss < 0 || loss > 100) throw new Error("loss 必须在 0-100 之间");
+    if (delay) fault.delay = delay;
+    if (jitter) fault.jitter = jitter;
+    if (loss > 0) fault.loss = loss;
+  } else if (faultType === "podkill") {
+    const grace = Number(formValue(form, "#run-grace") || 30);
+    if (!Number.isInteger(grace) || grace < 1 || grace > 3600) throw new Error("gracePeriod 必须在 1-3600 秒之间");
+    fault.gracePeriod = grace;
+  } else {
+    throw new Error("未知的故障类型");
+  }
+
+  return {
+    namespace: targetNS,
+    ...(name ? { name } : {}),
+    target: { namespace: targetNS, selector },
+    hypothesis,
+    fault,
+    duration,
+    sampleInterval,
+    endpoint,
+    port,
+  };
+}
+
+async function submitRun(form) {
+  clearRunError();
+  const btn = form.querySelector("[data-run-submit]");
+  const original = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "启动中…";
+  }
+  try {
+    const payload = buildRunRequest(form);
+    const data = await apiWrite("POST", "./api/v1/experiments", payload);
+    const exp = data.experiment;
+    if (!exp || !exp.namespace || !exp.name) throw new Error("服务器没有返回实验对象");
+    showToast("实验已创建：" + exp.name);
+    await load({ silent: true });
+    location.hash = "#/experiments/" + encodeURIComponent(exp.namespace) + "/" + encodeURIComponent(exp.name);
+  } catch (err) {
+    showRunError(String(err.message || err));
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = original;
+    }
+  }
+}
+
+async function stopExperiment(namespace, name) {
+  if (!namespace || !name) return;
+  const ok = window.confirm("停止实验 " + name + "？\n\n会删除 ResilienceTest；controller 会撤销已注入的故障。");
+  if (!ok) return;
+  try {
+    await apiWrite("DELETE", "./api/v1/experiments/" + encodeURIComponent(namespace) + "/" + encodeURIComponent(name));
+    showToast("已请求停止：" + name);
+    await load({ silent: true });
+    location.hash = "#/experiments";
+  } catch (err) {
+    showToast("停止失败：" + String(err.message || err), "warn");
+  }
+}
+
 let refreshTimer = null;
 
 function scheduleAutoRefresh() {
@@ -502,6 +721,19 @@ function bindEvents() {
   document.addEventListener("click", (event) => {
     const target = event.target instanceof Element ? event.target : null;
     if (!target) return;
+
+    if (target.closest("[data-hypothesis-add]")) {
+      addHypothesisRow();
+      return;
+    }
+    const removeHyp = target.closest("[data-hypothesis-remove]");
+    if (removeHyp) {
+      const row = removeHyp.closest("[data-hypothesis-row]");
+      if (row) row.remove();
+      const box = document.getElementById("run-hypotheses");
+      if (box && !box.querySelector("[data-hypothesis-row]")) addHypothesisRow();
+      return;
+    }
 
     const expFilter = target.closest("[data-exp-filter]");
     if (expFilter) {
@@ -527,6 +759,8 @@ function bindEvents() {
         showToast(state.autoRefresh ? "已恢复自动刷新" : "已暂停自动刷新");
       } else if (name === "copy") {
         copyText(action.dataset.copy || "");
+      } else if (name === "stop-experiment") {
+        stopExperiment(action.dataset.ns, action.dataset.name);
       }
       return;
     }
@@ -546,10 +780,30 @@ function bindEvents() {
 
   document.addEventListener("change", (event) => {
     const target = event.target;
-    if (target && target.id === "ns-filter") {
+    if (!target) return;
+    if (target.id === "ns-filter") {
       state.ns = target.value;
       render();
+    } else if (target.id === "run-target") {
+      const opt = target.selectedOptions && target.selectedOptions[0];
+      if (opt && opt.dataset && opt.dataset.ns) {
+        const ns = document.getElementById("run-target-ns");
+        const sel = document.getElementById("run-target-selector");
+        if (ns) ns.value = opt.dataset.ns;
+        if (sel) sel.value = opt.dataset.selector || "";
+      }
+    } else if (target.id === "run-template") {
+      applyRunTemplate(target.value);
+    } else if (target.id === "run-fault-type") {
+      syncFaultFields();
     }
+  });
+
+  document.addEventListener("submit", (event) => {
+    const form = event.target && event.target.closest ? event.target.closest("[data-run-form]") : null;
+    if (!form) return;
+    event.preventDefault();
+    submitRun(form);
   });
 
   document.getElementById("auto-toggle").addEventListener("click", () => {

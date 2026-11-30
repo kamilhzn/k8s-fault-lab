@@ -10,6 +10,7 @@
     "nodesReady": 1,
     "pods": 6,
     "podsRunning": 6,
+    "podsReady": 6,
     "podsPending": 0,
     "podsFailed": 0,
     "namespaces": 5,

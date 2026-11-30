@@ -148,21 +148,28 @@ export function renderOverview(state) {
   const tested = cstats.fulfilled + cstats.violated;
   const passRate = tested > 0 ? Math.round((cstats.fulfilled / tested) * 100) : 0;
   const current = active[0] || experiments[0] || null;
+  const writable = state.source === "live";
 
   const nodesDown = Math.max(0, s.summary.nodes - s.summary.nodesReady);
-  const podsDown = Math.max(0, s.summary.pods - s.summary.podsRunning);
+  const podsNotReady = Math.max(0, s.summary.pods - s.summary.podsReady);
   const needsAttention = counts.invalid + counts.inconclusive;
-  const healthy = nodesDown === 0 && podsDown === 0 && counts.failed === 0 && needsAttention === 0;
-  let healthTone = nodesDown > 0 || s.summary.podsFailed > 0 ? "red" : active.length > 0 || podsDown > 0 ? "amber" : "mint";
+  const healthy = nodesDown === 0 && podsNotReady === 0 && counts.failed === 0 && needsAttention === 0;
+  let healthTone = nodesDown > 0 || s.summary.podsFailed > 0 ? "red" : active.length > 0 || podsNotReady > 0 ? "amber" : "mint";
   if (healthTone === "mint" && needsAttention > 0) healthTone = "amber";
-  const healthText = healthTone === "red" ? "需要关注" : healthTone === "amber" ? (active.length > 0 ? "有任务进行中" : "有待处理的实验") : "集群健康";
+  const healthText = healthTone === "red"
+    ? "需要关注"
+    : healthTone === "amber"
+      ? (active.length > 0 ? "有任务进行中" : podsNotReady > 0 ? "有 Pod 未就绪" : "有待处理的实验")
+      : "集群健康";
   const healthPillText = healthTone === "red"
     ? "存在异常副本"
     : active.length > 0
       ? "有实验正在注入故障"
-      : needsAttention > 0
-        ? needsAttention + " 个实验需要处理"
-        : healthy ? "全部状态正常" : "存在未通过的实验";
+      : podsNotReady > 0
+        ? podsNotReady + " 个 Pod 未就绪"
+        : needsAttention > 0
+          ? needsAttention + " 个实验需要处理"
+          : healthy ? "全部状态正常" : "存在未通过的实验";
 
   return '' +
     '<div class="page-head">' +
@@ -170,17 +177,20 @@ export function renderOverview(state) {
       '<h2 class="page-title">' + esc(s.context || "本地集群") + " · " + esc(healthText) + "</h2>" +
       '<p class="page-sub">' + esc(s.summary.nodes) + " 个节点 · " + esc(s.summary.namespaces) + " 个命名空间 · " +
         esc(s.summary.deployments) + " 个工作负载 · " + esc(s.summary.pods) + " 个 Pod</p></div>" +
-      '<div class="health-pill health-pill--' + healthTone + '"><span class="live-dot"></span>' + esc(healthPillText) + "</div>" +
+      '<div class="page-head-actions">' +
+        '<span class="health-pill health-pill--' + healthTone + '"><span class="live-dot"></span>' + esc(healthPillText) + "</span>" +
+        (writable ? '<a class="btn btn--primary" href="#/run">' + icon("play", 14) + " 启动实验</a>" : "") +
+      "</div>" +
     "</div>" +
     '<div class="kpi-grid">' +
       kpi("就绪节点", s.summary.nodesReady + '<span class="kpi-sep">/</span>' + s.summary.nodes,
         (s.clusterVersion || "version unknown") + " · " + (nodesDown === 0 ? "全部 Ready" : nodesDown + " 个 NotReady"),
         "server", nodesDown === 0 ? "mint" : "red") +
-      kpi("运行中 Pod", s.summary.podsRunning + '<span class="kpi-sep">/</span>' + s.summary.pods,
-        s.summary.podsPending > 0 || s.summary.podsFailed > 0
-          ? s.summary.podsPending + " Pending · " + s.summary.podsFailed + " Failed"
-          : "全部处于 Running",
-        "box", podsDown === 0 ? "mint" : "amber") +
+      kpi("就绪 Pod", s.summary.podsReady + '<span class="kpi-sep">/</span>' + s.summary.pods,
+        podsNotReady > 0
+          ? podsNotReady + " 个未就绪 · " + s.summary.podsFailed + " Failed"
+          : "全部 Ready",
+        "box", podsNotReady === 0 ? "mint" : s.summary.podsFailed > 0 ? "red" : "amber") +
       kpi("承诺成立率", tested > 0 ? passRate + '<span class="kpi-unit">%</span>' : "—",
         cstats.fulfilled + " 成立 · " + cstats.violated + " 违反 · " + (cstats.wait + cstats.untested) + " 待验证",
         "shield", cstats.violated > 0 ? "amber" : "mint") +
@@ -189,17 +199,14 @@ export function renderOverview(state) {
         "activity", active.length > 0 ? "amber" : "neutral") +
     "</div>" +
     '<div class="grid grid--7-5">' +
-      renderCurrent(current, active.length > 0) +
+      renderCurrent(current, active.length > 0, writable) +
       renderCommitmentsCard(cstats, passRate) +
     "</div>" +
     '<div class="grid grid--7-5">' +
       renderWorkloads(s.deployments || [], s.namespaces || []) +
       renderRecent(counts, experiments) +
     "</div>" +
-    '<div class="grid grid--7-5">' +
-      renderEvents((s.events || []).slice(0, 8), "最近事件") +
-      renderReadingCard() +
-    "</div>";
+    renderEvents((s.events || []).slice(0, 8), "最近事件");
 }
 
 function kpi(label, valueHtml, hint, iconName, tone) {
@@ -210,11 +217,11 @@ function kpi(label, valueHtml, hint, iconName, tone) {
     '<p class="kpi-hint">' + esc(hint) + "</p></article>";
 }
 
-function renderCurrent(exp, live) {
+function renderCurrent(exp, live, writable) {
   if (!exp) {
     return '<section class="card card--spotlight">' +
       cardHead("EXPERIMENT", live ? "进行中的实验" : "最近一次实验", '<span class="card-meta">暂无</span>') +
-      emptyState("还没有 ResilienceTest", "kubectl apply -f config/samples/ 跑第一个实验", "flask") + "</section>";
+      emptyState("还没有 ResilienceTest", "点击「启动实验」声明第一条韧性承诺", "flask") + "</section>";
   }
   const hp = hypothesisProgress(exp);
   const st = exp.status || {};
@@ -230,10 +237,16 @@ function renderCurrent(exp, live) {
   const progress = dur > 0 ? Math.min(100, (elapsed / dur) * 100) : 0;
   const countdown = live && dur > 0 ? " / " + exp.spec.duration : "";
   const message = st.message || faultText(exp.spec.fault);
+  const headTools = '<div class="card-head-tools">' +
+    '<a class="link-btn" href="' + expHref(exp) + '">查看详情' + icon("chevron", 14) + "</a>" +
+    (live && writable
+      ? '<button type="button" class="btn btn--danger btn--sm" data-action="stop-experiment" data-ns="' +
+        esc(exp.namespace) + '" data-name="' + esc(exp.name) + '">' + icon("x", 13) + " 停止</button>"
+      : "") +
+    "</div>";
   return '<section class="card card--spotlight' + (live ? " is-live" : "") + '">' +
     cardHead(live ? "OBSERVING NOW" : "LATEST EXPERIMENT", live ? "正在验证的承诺" : "最近一次实验",
-      '<span class="card-meta">' + esc(fmtRelative(exp.createdAt)) + "</span>",
-      '<a class="link-btn" href="' + expHref(exp) + '">查看详情' + icon("chevron", 14) + "</a>") +
+      '<span class="card-meta">' + esc(fmtRelative(exp.createdAt)) + "</span>", headTools) +
     '<div class="spotlight-title"><a href="' + expHref(exp) + '">' + esc(exp.name) + "</a>" +
       '<span class="spotlight-ns">' + esc(exp.namespace) + "</span></div>" +
     '<div class="badge-row">' + phaseBadge(phase) + verdictBadge(st.verdict || "Pending") +
@@ -344,18 +357,161 @@ export function renderEvents(events, title) {
     "</section>";
 }
 
-function renderReadingCard() {
-  const rows = [
-    ["1", "Phase 描述过程", "Pending → Baseline → Injecting → Observing → Recovering，表示实验走到了哪一步。"],
-    ["2", "Verdict 描述结论", "Succeeded + Failed 表示实验正常跑完，但假设不成立 —— 这是有价值的发现，不是程序出错。"],
-    ["3", "Invalid 不是 Failed", "Invalid 说明 YAML 没通过校验、实验一行都没执行；先去改表达式，而不是排查服务。"],
-  ].map(([num, title, body]) =>
-    '<li><span class="read-num">' + num + "</span><div><strong>" + esc(title) + "</strong><p>" + esc(body) + "</p></div></li>").join("");
-  return '<section class="card card--read">' +
-    cardHead("HOW TO READ", "如何读这个面板", '<span class="card-meta">设计取舍</span>') +
-    '<ul class="read-list">' + rows + "</ul>" +
-    '<div class="quote">基线先证明「没有故障时成立」，否则故障后的失败无法归因。</div>' +
-    "</section>";
+// ---------- 运行实验 ----------
+
+// 模板只是前端预填，最终仍然由用户在表单里确认。
+// 阈值刻意与 config/samples 的实测数据对齐：
+// 200ms 延迟往返约 400ms，P99 阈值留 600；30% 丢包 P99 会到 2s+，阈值留 3000。
+export const RUN_TEMPLATES = {
+  latency200: {
+    label: "延迟 200ms（推荐）",
+    duration: "1m",
+    fault: { type: "netem", delay: "200ms", jitter: "50ms", loss: 0 },
+    hypotheses: [
+      { name: "错误率低于 1%", expression: "errorRate < 0.01" },
+      { name: "P99 延迟低于 600ms", expression: "latencyP99 < 600" },
+      { name: "至少 3 个副本就绪", expression: "readyReplicas >= 3" },
+    ],
+  },
+  loss30: {
+    label: "丢包 30%",
+    duration: "1m",
+    fault: { type: "netem", delay: "", jitter: "", loss: 30 },
+    hypotheses: [
+      { name: "错误率低于 5%", expression: "errorRate < 0.05" },
+      { name: "P99 延迟低于 3s", expression: "latencyP99 < 3000" },
+      { name: "副本数不减少", expression: "readyReplicas >= 3" },
+    ],
+  },
+  podkill: {
+    label: "删除 1 个 Pod（宽限 5s）",
+    duration: "30s",
+    fault: { type: "podkill", gracePeriod: 5 },
+    hypotheses: [
+      { name: "至少 2 个副本就绪", expression: "readyReplicas >= 2" },
+      { name: "错误率低于 5%", expression: "errorRate < 0.05" },
+    ],
+  },
+  custom: {
+    label: "自定义",
+    duration: "1m",
+    fault: { type: "netem", delay: "200ms", jitter: "50ms", loss: 0 },
+    hypotheses: [
+      { name: "错误率低于 1%", expression: "errorRate < 0.01" },
+      { name: "P99 延迟低于 600ms", expression: "latencyP99 < 600" },
+    ],
+  },
+};
+
+export function hypothesisRowHtml(h) {
+  const item = h || { name: "", expression: "" };
+  return '<div class="hyp-row" data-hypothesis-row>' +
+    '<input type="text" data-hyp-name placeholder="承诺名称，例如 P99 延迟低于 600ms" maxlength="63" value="' + esc(item.name) + '" aria-label="承诺名称">' +
+    '<input type="text" data-hyp-expr placeholder="CEL 表达式，例如 latencyP99 < 600" maxlength="1024" value="' + esc(item.expression) + '" aria-label="CEL 表达式">' +
+    '<button type="button" class="icon-btn" data-hypothesis-remove aria-label="删除这条承诺" title="删除">' + icon("x", 14) + "</button>" +
+    "</div>";
+}
+
+export function renderRun(state) {
+  const s = state.snapshot;
+  if (!s) return emptyState("没有数据", "等待快照加载", "layers");
+  const writable = state.source === "live";
+  const template = RUN_TEMPLATES.latency200;
+  const deployments = (s.deployments || [])
+    .filter((d) => Number(d.desired) > 0)
+    .slice()
+    .sort((a, b) => (a.namespace + "/" + a.name).localeCompare(b.namespace + "/" + b.name));
+  const preferred = deployments.find((d) => d.namespace === "faultlab" && d.name === "probe") || deployments[0] || null;
+  const targetNS = preferred ? preferred.namespace : "faultlab";
+  const selector = preferred ? preferred.selector : "app=probe";
+  const options = deployments.map((d) => {
+    const value = d.namespace + "/" + d.name;
+    const selected = preferred && d.namespace === preferred.namespace && d.name === preferred.name;
+    return '<option value="' + esc(value) + '" data-ns="' + esc(d.namespace) + '" data-selector="' + esc(d.selector || "") + '"' +
+      (selected ? " selected" : "") + ">" + esc(value) + " · " + esc(d.ready) + "/" + esc(d.desired) + "</option>";
+  }).join("");
+
+  const pageHead = '<div class="page-head">' +
+    '<div><p class="eyebrow">RUN EXPERIMENT</p><h2 class="page-title">运行实验</h2>' +
+      '<p class="page-sub">选目标、写承诺、定故障。dashboard 只创建 ResilienceTest；基线、注入、观测、恢复由 controller 执行。</p></div>' +
+    '<div class="page-head-actions">' +
+      '<span class="health-pill health-pill--' + (writable ? "mint" : "amber") + '"><span class="live-dot"></span>' +
+        (writable ? "可写入集群" : "演示模式") + "</span>" +
+    "</div></div>";
+
+  if (!writable) {
+    return pageHead +
+      '<section class="card"><div class="empty-state">' + icon("alert", 30) +
+        "<strong>当前是演示数据，不能创建实验</strong>" +
+        "<span>连接真实集群后刷新本页即可启动实验。启动方式：<code>cd fl &amp;&amp; go run ./cmd/dashboard</code>（不要加 <code>-demo</code>）。</span>" +
+      "</div></section>";
+  }
+
+  return pageHead +
+    '<form class="card run-form" data-run-form novalidate>' +
+      '<div class="form-error" id="run-error" role="alert" hidden></div>' +
+
+      '<section class="form-section form-section--first">' +
+        '<div class="form-section-head"><h3>目标</h3><span class="form-hint">选择 Deployment 会自动填 namespace / selector</span></div>' +
+        '<div class="form-grid">' +
+          '<label class="field field--wide"><span>目标工作负载</span><select id="run-target">' +
+            '<option value="">手动填写</option>' + options +
+          "</select></label>" +
+          '<label class="field"><span>target.namespace</span><input id="run-target-ns" type="text" value="' + esc(targetNS) + '" autocomplete="off" spellcheck="false"></label>' +
+          '<label class="field"><span>label selector</span><input id="run-target-selector" type="text" value="' + esc(selector) + '" autocomplete="off" spellcheck="false"></label>' +
+        "</div>" +
+        '<div class="form-grid">' +
+          '<label class="field"><span>实验名称（可选）</span><input id="run-name" type="text" placeholder="留空自动生成 web-xxxxx" autocomplete="off" spellcheck="false"></label>' +
+          '<label class="field"><span>模板</span><select id="run-template">' +
+            Object.keys(RUN_TEMPLATES).map((key) => '<option value="' + esc(key) + '"' + (key === "latency200" ? " selected" : "") + ">" +
+              esc(RUN_TEMPLATES[key].label) + "</option>").join("") +
+          "</select></label>" +
+        "</div>" +
+      "</section>" +
+
+      '<section class="form-section">' +
+        '<div class="form-section-head"><h3>承诺（hypothesis）</h3>' +
+          '<button type="button" class="btn btn--tiny" data-hypothesis-add>' + icon("plus", 13) + " 添加一条</button></div>" +
+        '<div id="run-hypotheses">' + template.hypotheses.map(hypothesisRowHtml).join("") + "</div>" +
+        '<p class="form-hint">可用变量：<code>errorRate</code> <code>latencyP50</code> <code>latencyP90</code> <code>latencyP99</code> ' +
+          '<code>latencyMax</code> <code>latencyMean</code> <code>sampleCount</code> <code>readyReplicas</code>。' +
+          "全部为真才算 Passed；表达式最终由 CEL 求值。</p>" +
+      "</section>" +
+
+      '<section class="form-section">' +
+        '<div class="form-section-head"><h3>故障</h3><span class="form-hint">故障注入有破坏性，持续时间到期后 controller 自动恢复</span></div>' +
+        '<div class="form-grid">' +
+          '<label class="field"><span>fault.type</span><select id="run-fault-type">' +
+            '<option value="netem" selected>netem（延迟 / 丢包）</option><option value="podkill">podkill（删 Pod）</option>' +
+          "</select></label>" +
+          '<label class="field"><span>持续时间</span><input id="run-duration" type="text" value="' + esc(template.duration) + '" placeholder="1m" autocomplete="off"></label>' +
+        "</div>" +
+        '<div class="form-grid" data-fault-netem>' +
+          '<label class="field"><span>delay</span><input id="run-delay" type="text" value="' + esc(template.fault.delay || "") + '" placeholder="200ms" autocomplete="off"></label>' +
+          '<label class="field"><span>jitter</span><input id="run-jitter" type="text" value="' + esc(template.fault.jitter || "") + '" placeholder="50ms" autocomplete="off"></label>' +
+          '<label class="field"><span>loss（%）</span><input id="run-loss" type="number" min="0" max="100" step="1" value="' + esc(template.fault.loss || 0) + '"></label>' +
+        "</div>" +
+        '<div class="form-grid" data-fault-podkill hidden>' +
+          '<label class="field"><span>gracePeriod（秒）</span><input id="run-grace" type="number" min="1" max="3600" step="1" value="' + esc(template.fault.gracePeriod || 30) + '"></label>' +
+          '<p class="form-hint">删除目标 selector 匹配到的一个 Pod；宽限期越长，退出的过程越平缓。</p>' +
+        "</div>" +
+      "</section>" +
+
+      '<section class="form-section">' +
+        '<div class="form-section-head"><h3>采样</h3></div>' +
+        '<div class="form-grid">' +
+          '<label class="field"><span>sampleInterval</span><input id="run-sample-interval" type="text" value="2s" placeholder="2s" autocomplete="off"></label>' +
+          '<label class="field"><span>endpoint</span><input id="run-endpoint" type="text" value="/healthz" placeholder="/healthz" autocomplete="off" spellcheck="false"></label>' +
+          '<label class="field"><span>port</span><input id="run-port" type="number" min="1" max="65535" value="8080"></label>' +
+        "</div>" +
+      "</section>" +
+
+      '<div class="form-actions">' +
+        '<button type="submit" class="btn btn--primary" data-run-submit>' + icon("play", 14) + " 启动实验</button>" +
+        '<a class="btn btn--ghost" href="#/experiments">取消</a>' +
+        '<span class="form-hint">会创建一条 ResilienceTest；如果一直停在 Pending，检查 controller 是否在运行（<code>go run ./cmd/manager</code>）。</span>' +
+      "</div>" +
+    "</form>";
 }
 
 // ---------- 实验列表 ----------
@@ -363,6 +519,7 @@ function renderReadingCard() {
 export function renderExperiments(state) {
   const s = scoped(state.snapshot, state.ns);
   if (!s) return emptyState("没有数据", "等待快照加载", "layers");
+  const writable = state.source === "live";
   const experiments = sortedByCreated(s.experiments || []);
   const counts = verdictCounts(experiments);
   const filters = [
@@ -408,9 +565,12 @@ export function renderExperiments(state) {
     '<div class="page-head">' +
       '<div><p class="eyebrow">EXPERIMENTS</p><h2 class="page-title">韧性实验</h2>' +
       '<p class="page-sub">每个实验先采基线，再注入故障，最后给出 Passed / Failed / Inconclusive / Invalid。</p></div>' +
-      '<div class="page-head-stats">' +
-        '<span><b>' + counts.passed + '</b>成立</span><span><b>' + counts.failed + '</b>未成立</span>' +
-        '<span><b>' + counts.running + '</b>进行中</span>' +
+      '<div class="page-head-actions">' +
+        '<div class="page-head-stats">' +
+          '<span><b>' + counts.passed + '</b>成立</span><span><b>' + counts.failed + '</b>未成立</span>' +
+          '<span><b>' + counts.running + '</b>进行中</span>' +
+        "</div>" +
+        (writable ? '<a class="btn btn--primary" href="#/run">' + icon("play", 14) + " 启动实验</a>" : "") +
       "</div>" +
     "</div>" +
     '<section class="card card--flush">' +
@@ -428,7 +588,7 @@ export function renderExperiments(state) {
       "</div>" +
       '<div class="empty-state" id="exp-empty" hidden>' + icon("search", 28) +
         "<strong>没有匹配的实验</strong><span>换一个关键词，或切回「全部」。</span></div>" +
-      (experiments.length === 0 ? emptyState("还没有实验", "kubectl apply -f config/samples/01-tolerates-latency.yaml", "flask") : "") +
+      (experiments.length === 0 ? emptyState("还没有实验", "点击「启动实验」声明第一条韧性承诺", "flask") : "") +
     "</section>";
 }
 
@@ -526,6 +686,9 @@ export function renderExperimentDetail(state, namespace, name) {
   const copyCmd = "kubectl -n " + exp.namespace + " get rt " + exp.name + " -o yaml";
   const messageTone = st.verdict === "Passed" ? "pass" : st.verdict === "Failed" ? "fail" :
     st.verdict === "Invalid" ? "invalid" : st.verdict === "Inconclusive" ? "warn" : "neutral";
+  const canStop = state.source === "live" && (isActive(exp) || (st.phase || "Pending") === "Pending");
+  const createdAt = parseDate(exp.createdAt);
+  const stuckPending = (st.phase || "Pending") === "Pending" && createdAt && Date.now() - createdAt.getTime() > 15000;
 
   return '' +
     '<a class="back-link" href="#/experiments">' + icon("back", 15) + " 所有实验</a>" +
@@ -537,6 +700,8 @@ export function renderExperimentDetail(state, namespace, name) {
           '<span class="muted-meta">' + icon("clock", 14) + esc(elapsedText(exp)) + " · " + esc(exp.spec.duration) + "</span>" +
         "</div></div>" +
       '<div class="detail-actions">' +
+        (canStop ? '<button type="button" class="btn btn--danger" data-action="stop-experiment" data-ns="' +
+          esc(exp.namespace) + '" data-name="' + esc(exp.name) + '">' + icon("x", 15) + " 停止实验</button>" : "") +
         '<button type="button" class="btn btn--ghost" data-action="copy" data-copy="' + esc(copyCmd) + '">' +
           icon("copy", 15) + " 复制 kubectl</button>" +
       "</div>" +
@@ -544,6 +709,9 @@ export function renderExperimentDetail(state, namespace, name) {
     (st.message ? '<p class="detail-message detail-message--' + messageTone + '">' +
       icon(messageTone === "pass" ? "check" : messageTone === "neutral" ? "activity" : "alert", 16) +
       esc(st.message) + "</p>" : "") +
+    (stuckPending ? '<div class="warning-box">' + icon("alert", 16) +
+      "<div><p>实验已创建超过 15 秒，但还停在 Pending。controller 可能没有运行。</p>" +
+      "<p>启动 controller：<code>cd fl &amp;&amp; go run ./cmd/manager</code></p></div></div>" : "") +
     '<div class="detail-pipeline">' + pipeline(exp) + "</div>" +
     '<div class="detail-layout">' +
       '<div class="detail-main">' +
