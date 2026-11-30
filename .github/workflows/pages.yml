@@ -1,0 +1,49 @@
+# 把 web/ 作为纯静态站点发布到 GitHub Pages。
+#
+# 为什么单独做这件事：公开仓的第一读者不会 go run，也未必有集群。
+# Pages 上只跑演示快照（web/demo/snapshot.json），页面顶部会明确标注 DEMO；
+# 真实集群仍然通过本地 `go run ./cmd/dashboard` 查看。
+#
+# 首次启用：仓库 Settings → Pages → Build and deployment → Source 选
+# "GitHub Actions"，然后 push 到 main（或手动 Run workflow）。
+
+name: deploy-console-demo
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload static site
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: web
+
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
