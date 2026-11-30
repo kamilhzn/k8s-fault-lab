@@ -360,7 +360,7 @@ go test ./internal/controller/ -run TestEnvtest -v
 
 | 类型 | 用例数 | 说明 |
 |---|---:|---|
-| 单元测试 | 378 | 纯逻辑，毫秒级，不需要集群（含 AIOps 25 条、控制台读/写契约 36 条） |
+| 单元测试 | 379 | 纯逻辑，毫秒级，不需要集群（含 AIOps 26 条、控制台读/写契约 36 条） |
 | envtest | 17（+3 子用例）| 真实 kube-apiserver + etcd，约 12s |
 
 > 不装 envtest 二进制时，17 条 envtest 用例自动 SKIP，`go test ./...` 仍然全绿 ——

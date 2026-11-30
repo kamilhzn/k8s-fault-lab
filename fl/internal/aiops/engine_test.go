@@ -10,6 +10,43 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+func TestEngineRequiresThreeMissesToResolve(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Kube:         fake.NewSimpleClientset(),
+		Namespaces:   []string{"faultlab"},
+		Interval:     time.Minute,
+		ResolveAfter: time.Nanosecond,
+		ConfirmScans: 1,
+		DataDir:      t.TempDir(),
+		Logger:       log.New(io.Discard, "", 0),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inc := &Incident{
+		ID: "INC-test-miss", Key: "faultlab/Deployment/crash", Status: StatusAwaitingApproval,
+		Severity: SeverityWarning, Target: Target{Kind: "Deployment", Namespace: "faultlab", Name: "crash"},
+		CreatedAt: time.Now().UTC(), UpdatedAt: time.Now().UTC(),
+		FirstSeen: time.Now().Add(-time.Hour), LastSeen: time.Now().Add(-time.Hour),
+	}
+	eng.incidents[inc.ID] = inc
+	eng.active[inc.Key] = inc.ID
+	for i := 0; i < 2; i++ {
+		if err := eng.Scan(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if got := eng.Get(inc.ID); got.Status == StatusResolved {
+			t.Fatalf("resolved after %d misses, want 3", i+1)
+		}
+	}
+	if err := eng.Scan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.Get(inc.ID); got.Status != StatusResolved {
+		t.Fatalf("status = %s, want resolved", got.Status)
+	}
+}
+
 func TestEngineScanCreatesAndIgnoresIncident(t *testing.T) {
 	pod := crashPod("crash-1", "faultlab", 5)
 	dep := crashDeployment("faultlab", 0)
