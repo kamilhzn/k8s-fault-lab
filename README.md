@@ -87,7 +87,7 @@ go run ./cmd/dashboard -demo
 go run ./cmd/dashboard
 ```
 
-在线演示（GitHub Pages，纯静态 + 演示快照）：
+在线演示（GitHub Pages，纯静态 + 演示快照；首次需在 Settings → Pages 选择 GitHub Actions）：
 <https://kamilhzn.github.io/k8s-fault-lab/>
 
 数据契约、目录和设计取舍见 [`web/README.md`](web/README.md)。
