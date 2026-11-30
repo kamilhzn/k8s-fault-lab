@@ -64,7 +64,7 @@ func main() {
 	flag.StringVar(&aiNamespaces, "ai-namespaces", "faultlab", "AIOps 允许检测/操作的 namespace，逗号分隔")
 	flag.StringVar(&aiDataDir, "ai-data-dir", "", "事件报告目录；默认 ~/.faultlab/aiops")
 	flag.StringVar(&aiBaseURL, "ai-base-url", envOr("FAULTLAB_AI_BASE_URL", "https://api.deepseek.com/v1"), "OpenAI-compatible base URL")
-	flag.StringVar(&aiModel, "ai-model", envOr("FAULTLAB_AI_MODEL", "deepseek-chat"), "模型名")
+	flag.StringVar(&aiModel, "ai-model", envOr("FAULTLAB_AI_MODEL", "deepseek-flash"), "模型名（默认 flash，避免误用高价模型）")
 	flag.IntVar(&aiRestartAfter, "ai-restart-threshold", 5, "容器重启次数达到多少算异常")
 	flag.Parse()
 

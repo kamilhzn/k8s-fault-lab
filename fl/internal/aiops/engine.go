@@ -89,6 +89,11 @@ func NewEngine(cfg Config) (*Engine, error) {
 	if cfg.ConfirmScans <= 0 {
 		cfg.ConfirmScans = 2
 	}
+	if cfg.LLM.Enabled() {
+		// 必须在保存 cfg 之前补默认值。否则调用侧拿到的是 Timeout=0，
+		// 只留 5 秒预算，真实模型（尤其是长证据包）会被误判为超时。
+		cfg.LLM = cfg.LLM.withDefaults()
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = log.Default()
 	}

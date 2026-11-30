@@ -10,6 +10,29 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+func TestNewEngineAppliesLLMDefaults(t *testing.T) {
+	eng, err := NewEngine(Config{
+		Kube:       fake.NewSimpleClientset(),
+		Namespaces: []string{"faultlab"},
+		DataDir:    t.TempDir(),
+		Logger:     log.New(io.Discard, "", 0),
+		LLM: LLMConfig{
+			BaseURL: "https://api.deepseek.com/v1",
+			APIKey:  "test-key",
+			Model:   "deepseek-flash",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := eng.cfg.LLM.Timeout; got < 60*time.Second {
+		t.Fatalf("LLM timeout = %s, want at least 60s", got)
+	}
+	if got := eng.cfg.LLM.MaxTokens; got < 3000 {
+		t.Fatalf("LLM max tokens = %d, want at least 3000", got)
+	}
+}
+
 func TestEngineRequiresThreeMissesToResolve(t *testing.T) {
 	eng, err := NewEngine(Config{
 		Kube:         fake.NewSimpleClientset(),

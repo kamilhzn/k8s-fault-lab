@@ -37,7 +37,9 @@ func (c LLMConfig) withDefaults() LLMConfig {
 		c.Timeout = 60 * time.Second
 	}
 	if c.MaxTokens <= 0 {
-		c.MaxTokens = 1200
+		// 证据包本身约 3k tokens，诊断 JSON（含根因和动作）已实测到 1.1k+。
+		// 1200 会在镜像故障这类长根因上截断 JSON；上限不是实际消耗，给足余量。
+		c.MaxTokens = 3000
 	}
 	if c.Temperature <= 0 {
 		c.Temperature = 0.1
@@ -91,7 +93,7 @@ func (a *LLMAnalyzer) Analyze(ctx context.Context, inc *Incident) (*Diagnosis, e
 
 	diag, err := parseDiagnosis(raw)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w；模型原始输出=%q", err, shorten(raw, 300))
 	}
 	diag.Source = "llm"
 	diag.Model = a.cfg.Model
@@ -122,6 +124,7 @@ type chatResponse struct {
 		Message struct {
 			Content string `json:"content"`
 		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 	Usage struct {
 		PromptTokens     int `json:"prompt_tokens"`
@@ -166,6 +169,13 @@ func (a *LLMAnalyzer) chat(ctx context.Context, req chatRequest) (string, TokenU
 	}
 	if len(out.Choices) == 0 {
 		return "", TokenUsage{}, fmt.Errorf("模型没有返回 choices")
+	}
+	if out.Choices[0].FinishReason == "length" {
+		return "", TokenUsage{
+			PromptTokens:     out.Usage.PromptTokens,
+			CompletionTokens: out.Usage.CompletionTokens,
+			TotalTokens:      out.Usage.TotalTokens,
+		}, fmt.Errorf("模型输出达到 max_tokens 上限（finish_reason=length）")
 	}
 	return out.Choices[0].Message.Content, TokenUsage{
 		PromptTokens:     out.Usage.PromptTokens,

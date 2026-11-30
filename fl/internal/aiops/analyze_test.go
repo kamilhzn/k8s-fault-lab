@@ -89,6 +89,9 @@ func TestLLMAnalyzerHTTP(t *testing.T) {
 	if !strings.Contains(gotBody, "test-model") || !strings.Contains(gotBody, "evidence") {
 		t.Errorf("body missing model/evidence: %s", gotBody)
 	}
+	if !strings.Contains(gotBody, `"max_tokens":3000`) {
+		t.Errorf("body should request enough output tokens: %s", gotBody)
+	}
 	if d.Source != "llm" || d.Model != "test-model" || d.Usage.TotalTokens != 30 {
 		t.Errorf("diag = %+v", d)
 	}
@@ -105,6 +108,18 @@ func TestLLMAnalyzerRejectsMalformedJSON(t *testing.T) {
 	a := NewLLMAnalyzer(LLMConfig{BaseURL: srv.URL, APIKey: "k", Model: "m", Timeout: time.Second})
 	if _, err := a.Analyze(context.Background(), sampleIncident()); err == nil {
 		t.Fatal("expected parse error")
+	}
+}
+
+func TestLLMAnalyzerRejectsTruncatedOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"summary\":\"被截断\"}"},"finish_reason":"length"}],"usage":{"prompt_tokens":10,"completion_tokens":3000,"total_tokens":3010}}`))
+	}))
+	defer srv.Close()
+	a := NewLLMAnalyzer(LLMConfig{BaseURL: srv.URL, APIKey: "k", Model: "m", Timeout: time.Second})
+	_, err := a.Analyze(context.Background(), sampleIncident())
+	if err == nil || !strings.Contains(err.Error(), "max_tokens") {
+		t.Fatalf("err = %v, want max_tokens truncation", err)
 	}
 }
 
