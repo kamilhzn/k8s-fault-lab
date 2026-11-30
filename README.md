@@ -4,9 +4,9 @@
 > 
 > 不是「注入一个故障看看会怎样」，而是「声明服务该扛住什么，让机器去证明它对不对」。
 
-![FaultLab 只读控制台](web/docs/overview.png)
+![FaultLab 控制台](web/docs/overview.png)
 
-*只读控制台：集群状态、工作负载的期望 vs 实际、每条韧性承诺在故障期间是否成立。*
+*监控与操作台：集群状态、工作负载的期望 vs 实际、每条韧性承诺在故障期间是否成立，并可直接发起一次验证。*
 
 ---
 
@@ -62,32 +62,40 @@ probe-tolerates-200ms    Succeeded   Passed    72s
 
 ---
 
-## 只读控制台
+## 控制台：看状态，也发起验证
 
 实验跑完之后，结论、证据和期望状态散落在 YAML、`status` 和 Event 里。
-`fl/cmd/dashboard` 把它们投影成一个零构建静态站 —— 不需要 npm，不需要构建，
-也不会提供「一键注入」按钮（监控台崩溃不能连累正在跑的实验）。
+`fl/cmd/dashboard` 把它们投影成一个零构建静态站 —— 不需要 npm，不需要构建。
+除了看快照，它还能**创建 / 停止 ResilienceTest**：选目标、套模板、改假设、提交，
+剩下的基线、注入、观测、恢复交给 controller。
 
 | 视图 | 回答的问题 |
 |---|---|
 | **总览** | 集群是否健康？有没有实验正在注入？承诺成立率多少？ |
+| **运行实验** | 选目标与模板，写承诺与故障参数，创建一条 ResilienceTest |
 | **实验** | 每个实验是 Passed / Failed / Inconclusive / Invalid，可按结论筛选 |
 | **承诺账本** | 把所有 hypothesis 摊平：哪些被证明、哪些只是「还没跑」 |
 | **集群** | 节点容量、命名空间、工作负载的 desired/ready、Pod 与事件 |
 
+<img src="web/docs/run.png" alt="运行实验：选目标、写承诺、定故障" width="760">
+
 <img src="web/docs/experiment.png" alt="实验详情：基线 vs 故障期间" width="760">
 
 ```bash
-# 没有集群也能看：使用仓库内的演示快照，页面顶部会标注 DEMO
+# 只看演示：使用仓库内的演示快照，页面顶部会标注 DEMO（只读）
 cd fl
 go run ./cmd/dashboard -demo
 # http://127.0.0.1:9090
 
 # 连接真实集群：读取 KUBECONFIG / ~/.kube/config / in-cluster
 go run ./cmd/dashboard
+# 默认只监听 127.0.0.1；局域网访问用 -addr :9090
+
+# 要启动实验，还需要 controller 在线
+go run ./cmd/manager
 ```
 
-在线演示（GitHub Pages，纯静态 + 演示快照；首次需在 Settings → Pages 选择 GitHub Actions）：
+在线演示（GitHub Pages，纯静态 + 演示快照，只读；首次需在 Settings → Pages 选择 GitHub Actions）：
 <https://kamilhzn.github.io/k8s-fault-lab/>
 
 数据契约、目录和设计取舍见 [`web/README.md`](web/README.md)。
@@ -181,8 +189,8 @@ P99 差 0.03ms（1.71 vs 1.68）—— 数值小，但向下取整在
                                      └────────────────────┘
 ```
 
-控制台（`cmd/dashboard`）是旁路只读视图：直接 List API Server，不注册 informer、
-不参与状态机、也不缓存实验结论 —— 它挂了不影响任何正在跑的 ResilienceTest。
+控制台（`cmd/dashboard`）是旁路视图：直接 List API Server，不注册 informer、
+不参与状态机；写操作只创建/删除 ResilienceTest —— 它挂了不影响任何正在跑的实验。
 
 ### 代码结构（一个文件一件事）
 
@@ -192,7 +200,7 @@ fl/
 ├── cmd/
 │   ├── fl/                CLI（即时调试：注入→立刻看效果）
 │   ├── manager/           controller manager（声明式验证）
-│   └── dashboard/         只读控制台（HTTP 服务 + 优雅退出）
+│   └── dashboard/         控制台（快照 + 创建/停止实验 + 静态托管）
 ├── config/
 │   ├── crd/               CRD 清单
 │   ├── rbac/              最小权限 ClusterRole
@@ -210,7 +218,7 @@ fl/
     │   ├── podfacts.go    从 Pod 读事实（URL / Ready 计数）
     │   ├── runtime.go     manager 注册 / 事件过滤 / requeue
     │   └── observe_helpers.go  纯函数（可脱离 K8s 测试）
-    ├── dashboard/         快照采集 / 静态托管 / demo 回退
+    ├── dashboard/         快照采集 / 创建与停止实验 / 静态托管 / demo 回退
     ├── inject/           故障注入器（netem / podkill / cpu）
     ├── probe/            假设验证器（采样 / 聚合 / CEL 求值）
     ├── collect/          证据采集（Pod / Event / EndpointSlice / Node）
@@ -239,7 +247,7 @@ go test ./internal/controller/ -run TestEnvtest -v
 
 | 类型 | 用例数 | 说明 |
 |---|---:|---|
-| 单元测试 | 326 | 纯逻辑，毫秒级，不需要集群（含控制台快照契约 9 条） |
+| 单元测试 | 352 | 纯逻辑，毫秒级，不需要集群（含控制台读/写契约 35 条） |
 | envtest | 17（+3 子用例）| 真实 kube-apiserver + etcd，约 12s |
 
 > 不装 envtest 二进制时，17 条 envtest 用例自动 SKIP，`go test ./...` 仍然全绿 ——
@@ -315,7 +323,7 @@ kubectl get rt -w        # 期望最终 Phase=Succeeded / Verdict=Passed
 | `internal/collect` 只接在 CLI 路径 | CR 路径不落证据包 | 实验结束只有 `status`，没有 Event/Pod 快照存档 |
 | `fault.type` 只有 netem / podkill | CRD enum 未含 cpu | CLI 支持 `inject cpu`，CR 里还不能用 |
 | 临时容器 `targetContainerName` 写死为 `probe` | 见 `internal/inject/netem.go` | 被测 Deployment 的容器名不叫 `probe` 时注入会失败（应改为按 spec 取，是个已知待办） |
-| 控制台默认监听 `:9090` 且**没有鉴权** | 定位是本机 / 内网的只读面板 | 不要直接暴露到公网；远程访问请走 SSH 端口转发或反向代理加鉴权。GitHub Pages 上只有合成演示数据 |
+| 控制台默认监听 `127.0.0.1:9090` 且**没有鉴权**，但可以创建/删除实验 | 定位是本机 / 内网的受控面板 | 用 `-addr :9090` 放开到局域网前必须加边界防护；GitHub Pages 上只有只读演示数据 |
 | 控制台快照缓存 2s、前端轮询 10s | 刻意不用 watch / WebSocket | 大集群高频刷新会给 apiserver 压力；实验室规模无感 |
 
 ---
