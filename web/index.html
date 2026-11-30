@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070a10">
+  <title>FaultLab · 韧性验证控制台</title>
+  <meta name="description" content="FaultLab 是假设驱动的 K8s 韧性验证工具。这个只读控制台可视化集群状态、工作负载的期望/实际副本，以及每条韧性承诺在故障期间是否成立。">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="FaultLab · 韧性验证控制台">
+  <meta property="og:description" content="把 ResilienceTest 的期望（hypothesis）与实测（baseline / duringFault）放在同一屏的只读控制台。">
+  <meta property="og:url" content="https://kamilhzn.github.io/k8s-fault-lab/">
+  <meta property="og:image" content="https://kamilhzn.github.io/k8s-fault-lab/docs/overview.png">
+  <meta property="og:image:alt" content="FaultLab 控制台总览：节点、Pod、承诺成立率与进行中的实验">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2334d399'/%3E%3Cpath d='M5 17h5l2.5-7 5 13 2.5-6h6' fill='none' stroke='%2307130f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./assets/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#view">跳到主内容</a>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <a class="brand" href="#/overview" aria-label="FaultLab 总览">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 13h4l2.2-6 4.2 11L16 13h5"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>FaultLab</strong>
+          <small>Resilience Console</small>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="主导航">
+        <p class="nav-label">Monitor</p>
+        <a href="#/overview" data-nav="overview">
+          <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/>
+            <rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>
+          </svg>
+          <span>总览</span>
+        </a>
+        <a href="#/experiments" data-nav="experiments">
+          <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 3h6"/><path d="M10 3v5.1L4.8 17.3A2 2 0 0 0 6.6 20h10.8a2 2 0 0 0 1.8-2.7L14 8.1V3"/><path d="M7.2 14h9.6"/>
+          </svg>
+          <span>实验</span>
+        </a>
+        <a href="#/commitments" data-nav="commitments">
+          <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3 4.5 6v6c0 4.4 3.1 7.6 7.5 9 4.4-1.4 7.5-4.6 7.5-9V6L12 3Z"/><path d="m9 12 2 2 4-4"/>
+          </svg>
+          <span>承诺</span>
+        </a>
+        <a href="#/cluster" data-nav="cluster">
+          <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/>
+            <path d="M7 7.5h.01M7 16.5h.01"/>
+          </svg>
+          <span>集群</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="cluster-chip" id="cluster-chip">
+          <span class="chip-line"><span class="live-dot"></span><b>正在连接…</b></span>
+          <span class="chip-sub">kubeconfig</span>
+        </div>
+        <p class="sidebar-note">只读控制台，不会修改集群。<br>写操作仍然只走 kubectl 与 CLI。</p>
+      </div>
+    </aside>
+
+    <main class="main" id="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p class="eyebrow" id="page-eyebrow">OVERVIEW</p>
+          <h1 id="page-title">集群总览</h1>
+        </div>
+        <div class="topbar-actions">
+          <label class="ns-select">
+            <span class="sr-only">按命名空间筛选</span>
+            <select id="ns-filter">
+              <option value="all">全部命名空间</option>
+            </select>
+          </label>
+          <span class="source-pill is-live" id="source-pill"><span class="live-dot"></span>LIVE</span>
+          <button type="button" class="btn" id="auto-toggle" aria-pressed="true" title="点击暂停 10s 自动刷新">
+            <svg class="icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="7" y="5" width="4" height="14" rx="1.2"/><rect x="13" y="5" width="4" height="14" rx="1.2"/>
+            </svg>
+            自动刷新
+          </button>
+          <button type="button" class="btn" id="refresh-btn" aria-label="立即刷新" title="立即刷新">
+            <svg class="icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 11a8 8 0 1 0-.7 4.5"/><path d="M20 4v7h-7"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <div id="banner" role="status" aria-live="polite"></div>
+
+      <div id="view" class="view" tabindex="-1">
+        <div class="skeleton">
+          <div class="sk-head"><span class="sk-line sk-line--sm"></span><span class="sk-line sk-line--lg"></span></div>
+          <div class="sk-kpis"><div class="sk-card"></div><div class="sk-card"></div><div class="sk-card"></div><div class="sk-card"></div></div>
+          <div class="sk-columns"><div class="sk-panel sk-panel--wide"></div><div class="sk-panel"></div></div>
+          <div class="sk-columns"><div class="sk-panel"></div><div class="sk-panel"></div></div>
+        </div>
+      </div>
+
+      <footer class="foot">
+        <span class="foot-brand">faultlab / resilience console</span>
+        <span id="foot-meta">等待数据</span>
+      </footer>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <noscript>
+    <div style="max-width:640px;margin:60px auto;padding:24px;border:1px solid #263041;border-radius:12px;background:#0f1520;color:#e8eef7;font-family:system-ui,sans-serif">
+      <h1 style="font-size:20px;margin-top:0">需要启用 JavaScript</h1>
+      <p style="color:#8492a8">这个控制台是一个纯静态单页应用，所有视图都在浏览器里渲染。请启用 JavaScript 后刷新。</p>
+    </div>
+  </noscript>
+
+  <script type="module" src="./assets/app.js"></script>
+</body>
+</html>
