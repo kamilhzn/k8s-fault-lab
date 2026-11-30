@@ -4,7 +4,7 @@
     "enabled": true,
     "mode": "demo",
     "provider": "openai-compatible",
-    "model": "deepseek-chat",
+    "model": "deepseek-flash",
     "baseURL": "api.deepseek.com",
     "hasApiKey": true,
     "autoRemediate": false,
@@ -149,7 +149,7 @@
           "给 crash 增加启动失败告警的 runbook 链接"
         ],
         "source": "llm",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "usage": {
           "promptTokens": 2310,
           "completionTokens": 418,
@@ -181,7 +181,7 @@
           "status": "proposed"
         }
       ],
-      "report": "# 事件报告 · INC-20261130-132200-a1b2\n\n> crash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 等待人工确认 |\n| 严重度 | critical |\n| 目标 | `Deployment/faultlab/crash` |\n| 创建时间 | 2026-11-30T13:22:00Z |\n| 最后更新 | 2026-11-30T13:23:10Z |\n| 分析来源 | 大模型（OpenAI-compatible） |\n\n## 1. 摘要\n\ncrash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。\n\n**根因判断**：Deployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。\n\n**置信度**：87%\n\n## 2. 影响与时间线\n\ncrash 是单副本工作负载，当前 0 个可用副本，服务不可用。\n\n| 时间 | 事件 |\n|---|---|\n| 13:20:00 | 首次检测到异常 |\n| 13:21:00 | CrashLoopBackOff 连续 4 次 |\n| 13:22:00 | 报告生成，等待人工确认回滚 |\n\n## 3. 证据（系统自动截取）\n\n> 证据在告警时刻冻结；模型拿到的就是这份内容，不能再调用工具查询。\n\n### 3.1 集群\n\n- context：`k3s-lab`\n- 版本：v1.36.5+k3s1\n- 节点：1 Ready / 1\n\n### 3.2 工作负载\n\n- `faultlab/crash`：Ready 0 / Desired 1，Available 0，历史版本 5\n- 镜像：`localhost:5000/probe:v1`\n\n### 3.3 Pod\n\n| Pod | Phase | Ready | Restarts | 容器状态 |\n|---|---|---|---|---|\n| `crash-6c7f5f6645-x2k9p` | Running | false | 7 | probe:waiting/CrashLoopBackOff |\n\n### 3.5 容器日志（尾部截断）\n\n**crash-6c7f5f6645-x2k9p/probe**\n\n```text\n2026/11/30 13:20:01 [FATAL] FAIL_ON_START=1，模拟启动失败，退出码 1\n```\n\n## 4. 根因分析\n\nDeployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。\n\n**引用证据**：\n- `alert:CrashLoopBackOff`\n- `log:crash-6c7f5f6645-x2k9p/probe`\n- `deployment:crash revision 5`\n\n## 5. 处置\n\n| # | 工具 | 风险 | 状态 | 结果 |\n|---|---|---|---|---|\n| a1 | `rollback_deployment` | medium | 待确认 | 回滚到 revision 4 |\n| a2 | `restart_deployment` | low | 待确认 | 若回滚不可用则滚动重启 |\n\n## 6. 验证\n\n观察 Deployment availableReplicas 是否恢复为 1，Pod 是否 Ready，CrashLoopBackOff 是否消失。\n\n## 7. 后续建议\n\n- 回滚后确认 revision 4 的模板中 FAIL_ON_START=0\n- 在 CI 中阻止把 FAIL_ON_START=1 带到非演练环境\n- 给 crash 增加启动失败告警的 runbook 链接\n\n## 8. 分析元数据\n\n- 报告生成器：FaultLab AIOps\n- 分析来源：大模型（OpenAI-compatible）\n- 模型：deepseek-chat\n- Prompt：faultlab-aiops-v1\n- Token：prompt=2310 completion=418 total=2728\n- 证据采集：2026-11-30T13:22:00Z（告警时刻）\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
+      "report": "# 事件报告 · INC-20261130-132200-a1b2\n\n> crash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 等待人工确认 |\n| 严重度 | critical |\n| 目标 | `Deployment/faultlab/crash` |\n| 创建时间 | 2026-11-30T13:22:00Z |\n| 最后更新 | 2026-11-30T13:23:10Z |\n| 分析来源 | 大模型（OpenAI-compatible） |\n\n## 1. 摘要\n\ncrash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。\n\n**根因判断**：Deployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。\n\n**置信度**：87%\n\n## 2. 影响与时间线\n\ncrash 是单副本工作负载，当前 0 个可用副本，服务不可用。\n\n| 时间 | 事件 |\n|---|---|\n| 13:20:00 | 首次检测到异常 |\n| 13:21:00 | CrashLoopBackOff 连续 4 次 |\n| 13:22:00 | 报告生成，等待人工确认回滚 |\n\n## 3. 证据（系统自动截取）\n\n> 证据在告警时刻冻结；模型拿到的就是这份内容，不能再调用工具查询。\n\n### 3.1 集群\n\n- context：`k3s-lab`\n- 版本：v1.36.5+k3s1\n- 节点：1 Ready / 1\n\n### 3.2 工作负载\n\n- `faultlab/crash`：Ready 0 / Desired 1，Available 0，历史版本 5\n- 镜像：`localhost:5000/probe:v1`\n\n### 3.3 Pod\n\n| Pod | Phase | Ready | Restarts | 容器状态 |\n|---|---|---|---|---|\n| `crash-6c7f5f6645-x2k9p` | Running | false | 7 | probe:waiting/CrashLoopBackOff |\n\n### 3.5 容器日志（尾部截断）\n\n**crash-6c7f5f6645-x2k9p/probe**\n\n```text\n2026/11/30 13:20:01 [FATAL] FAIL_ON_START=1，模拟启动失败，退出码 1\n```\n\n## 4. 根因分析\n\nDeployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。\n\n**引用证据**：\n- `alert:CrashLoopBackOff`\n- `log:crash-6c7f5f6645-x2k9p/probe`\n- `deployment:crash revision 5`\n\n## 5. 处置\n\n| # | 工具 | 风险 | 状态 | 结果 |\n|---|---|---|---|---|\n| a1 | `rollback_deployment` | medium | 待确认 | 回滚到 revision 4 |\n| a2 | `restart_deployment` | low | 待确认 | 若回滚不可用则滚动重启 |\n\n## 6. 验证\n\n观察 Deployment availableReplicas 是否恢复为 1，Pod 是否 Ready，CrashLoopBackOff 是否消失。\n\n## 7. 后续建议\n\n- 回滚后确认 revision 4 的模板中 FAIL_ON_START=0\n- 在 CI 中阻止把 FAIL_ON_START=1 带到非演练环境\n- 给 crash 增加启动失败告警的 runbook 链接\n\n## 8. 分析元数据\n\n- 报告生成器：FaultLab AIOps\n- 分析来源：大模型（OpenAI-compatible）\n- 模型：deepseek-flash\n- Prompt：faultlab-aiops-v1\n- Token：prompt=2310 completion=418 total=2728\n- 证据采集：2026-11-30T13:22:00Z（告警时刻）\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
       "summary": "crash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。",
       "rootCause": "Deployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1。",
       "confidence": 0.87,
@@ -325,7 +325,7 @@
           "给 Pending 超过 3 分钟增加独立告警"
         ],
         "source": "llm",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "usage": {
           "promptTokens": 1980,
           "completionTokens": 302,
@@ -349,7 +349,7 @@
           "finishedAt": "2026-11-30T13:06:11Z"
         }
       ],
-      "report": "# 事件报告 · INC-20261130-130500-c3d4\n\n> probe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 已恢复 |\n| 严重度 | warning |\n| 目标 | `Deployment/faultlab/probe` |\n| 创建时间 | 2026-11-30T13:05:00Z |\n| 恢复时间 | 2026-11-30T13:12:00Z |\n| 分析来源 | 大模型（OpenAI-compatible） |\n\n## 1. 摘要\n\nprobe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。\n\n**根因判断**：一个新 Pod 卡在 ContainerCreating 超过 3 分钟，Deployment 可用副本降到 2/3；滚动重启后调度成功。\n\n**置信度**：74%\n\n## 2. 影响与时间线\n\n可用副本 2/3，服务仍有容量；没有触发承诺违反。\n\n| 时间 | 事件 |\n|---|---|\n| 13:05:00 | 检测到 ReplicasNotReady |\n| 13:06:10 | 人工批准 restart_deployment |\n| 13:10:00 | 3/3 Ready |\n| 13:12:00 | 观察窗口结束，事件恢复 |\n\n## 3. 证据（系统自动截取）\n\n### 3.2 工作负载\n\n- `faultlab/probe`：Ready 2 / Desired 3，Available 2，历史版本 5\n\n### 3.3 Pod\n\n| Pod | Phase | Ready | Restarts | 容器状态 |\n|---|---|---|---|---|\n| `probe-5b8988bf9d-g4l2d` | Running | true | 0 | probe:running/ok |\n| `probe-5b8988bf9d-pvrmc` | Running | true | 0 | probe:running/ok |\n| `probe-5b8988bf9d-vdv66` | Pending | false | 0 | probe:waiting/ContainerCreating |\n\n## 5. 处置\n\n| # | 工具 | 风险 | 状态 | 结果 |\n|---|---|---|---|---|\n| a1 | `restart_deployment` | low | 成功 | 已触发 Deployment faultlab/probe 滚动重启 |\n\n## 6. 验证\n\n观察窗口内未再检测到 ReplicasNotReady；3/3 Ready。\n\n## 7. 后续建议\n\n- 检查节点磁盘/镜像拉取延迟，确认 ContainerCreating 是否由镜像层引起\n- 给 Pending 超过 3 分钟增加独立告警\n\n## 8. 分析元数据\n\n- 报告生成器：FaultLab AIOps\n- 分析来源：大模型（OpenAI-compatible）\n- 模型：deepseek-chat\n- Prompt：faultlab-aiops-v1\n- Token：prompt=1980 completion=302 total=2282\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
+      "report": "# 事件报告 · INC-20261130-130500-c3d4\n\n> probe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 已恢复 |\n| 严重度 | warning |\n| 目标 | `Deployment/faultlab/probe` |\n| 创建时间 | 2026-11-30T13:05:00Z |\n| 恢复时间 | 2026-11-30T13:12:00Z |\n| 分析来源 | 大模型（OpenAI-compatible） |\n\n## 1. 摘要\n\nprobe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。\n\n**根因判断**：一个新 Pod 卡在 ContainerCreating 超过 3 分钟，Deployment 可用副本降到 2/3；滚动重启后调度成功。\n\n**置信度**：74%\n\n## 2. 影响与时间线\n\n可用副本 2/3，服务仍有容量；没有触发承诺违反。\n\n| 时间 | 事件 |\n|---|---|\n| 13:05:00 | 检测到 ReplicasNotReady |\n| 13:06:10 | 人工批准 restart_deployment |\n| 13:10:00 | 3/3 Ready |\n| 13:12:00 | 观察窗口结束，事件恢复 |\n\n## 3. 证据（系统自动截取）\n\n### 3.2 工作负载\n\n- `faultlab/probe`：Ready 2 / Desired 3，Available 2，历史版本 5\n\n### 3.3 Pod\n\n| Pod | Phase | Ready | Restarts | 容器状态 |\n|---|---|---|---|---|\n| `probe-5b8988bf9d-g4l2d` | Running | true | 0 | probe:running/ok |\n| `probe-5b8988bf9d-pvrmc` | Running | true | 0 | probe:running/ok |\n| `probe-5b8988bf9d-vdv66` | Pending | false | 0 | probe:waiting/ContainerCreating |\n\n## 5. 处置\n\n| # | 工具 | 风险 | 状态 | 结果 |\n|---|---|---|---|---|\n| a1 | `restart_deployment` | low | 成功 | 已触发 Deployment faultlab/probe 滚动重启 |\n\n## 6. 验证\n\n观察窗口内未再检测到 ReplicasNotReady；3/3 Ready。\n\n## 7. 后续建议\n\n- 检查节点磁盘/镜像拉取延迟，确认 ContainerCreating 是否由镜像层引起\n- 给 Pending 超过 3 分钟增加独立告警\n\n## 8. 分析元数据\n\n- 报告生成器：FaultLab AIOps\n- 分析来源：大模型（OpenAI-compatible）\n- 模型：deepseek-flash\n- Prompt：faultlab-aiops-v1\n- Token：prompt=1980 completion=302 total=2282\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
       "summary": "probe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。",
       "rootCause": "新 Pod 卡在 ContainerCreating，滚动重启后恢复。",
       "confidence": 0.74,

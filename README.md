@@ -166,7 +166,7 @@ Detect（连续 2 次确认）
 
 事件按 **target**（namespace + kind + name）聚合，而不是按 reason：
 同一个 CrashLoop 不会先开一条 NotReady、再开一条 ContainerError。
-连续 2 次扫描命中才建事件，避免一次瞬时抖动刷屏；连续 2 个扫描周期
+连续 2 次扫描命中才建事件，避免一次瞬时抖动刷屏；连续 3 个扫描周期
 未再命中则自动恢复。整个状态机在 `fl/internal/aiops/engine.go`。
 
 ### 配置模型
@@ -174,7 +174,7 @@ Detect（连续 2 次确认）
 ```bash
 export FAULTLAB_AI_API_KEY=sk-...
 export FAULTLAB_AI_BASE_URL=https://api.deepseek.com/v1
-export FAULTLAB_AI_MODEL=deepseek-chat
+export FAULTLAB_AI_MODEL=deepseek-flash
 
 cd fl
 go run ./cmd/dashboard -addr :9090 -ai-namespaces faultlab -ai-interval 15s
@@ -183,7 +183,9 @@ go run ./cmd/dashboard -addr :9090 -ai-namespaces faultlab -ai-interval 15s
 ```
 
 任何 OpenAI-compatible `/v1/chat/completions` 服务都可以接：DeepSeek、
-OpenAI、vLLM、Ollama（key 可填任意占位符）。**没有 API Key 也能跑**：
+OpenAI、vLLM、Ollama（key 可填任意占位符）。默认模型是 `deepseek-flash`；
+一次实测证据包约 3.0k–3.6k prompt tokens、诊断约 1.1k–1.6k completion tokens，
+`max_tokens=3000` 只作上限，避免长根因被截断。**没有 API Key 也能跑**：
 自动回退到规则引擎，报告和 UI 会明确标注 `source=rules`，不会伪装成模型输出。
 
 API：
@@ -360,7 +362,7 @@ go test ./internal/controller/ -run TestEnvtest -v
 
 | 类型 | 用例数 | 说明 |
 |---|---:|---|
-| 单元测试 | 379 | 纯逻辑，毫秒级，不需要集群（含 AIOps 26 条、控制台读/写契约 36 条） |
+| 单元测试 | 381 | 纯逻辑，毫秒级，不需要集群（含 AIOps 28 条、控制台读/写契约 36 条） |
 | envtest | 17（+3 子用例）| 真实 kube-apiserver + etcd，约 12s |
 
 > 不装 envtest 二进制时，17 条 envtest 用例自动 SKIP，`go test ./...` 仍然全绿 ——
@@ -419,7 +421,7 @@ kubectl get rt -w        # 期望最终 Phase=Succeeded / Verdict=Passed
 # 5) 起控制台（含 AIOps；未配置模型时自动用规则引擎）
 export FAULTLAB_AI_API_KEY=sk-...          # 可选
 export FAULTLAB_AI_BASE_URL=https://api.deepseek.com/v1
-export FAULTLAB_AI_MODEL=deepseek-chat
+export FAULTLAB_AI_MODEL=deepseek-flash
 go run ./cmd/dashboard -addr :9090 -ai-namespaces faultlab
 ```
 

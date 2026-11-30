@@ -152,7 +152,7 @@ web/ 是零构建的静态目录，直接托管即可：
 | -ai-auto-remediate | false | 自动执行 low risk 动作；回滚/扩缩容仍需人工 |
 | -ai-data-dir | ~/.faultlab/aiops | JSON + Markdown 报告目录 |
 | -ai-base-url | https://api.deepseek.com/v1 | OpenAI-compatible base URL（也可用环境变量） |
-| -ai-model | deepseek-chat | 模型名（也可用 FAULTLAB_AI_MODEL） |
+| -ai-model | deepseek-flash | 模型名（也可用 FAULTLAB_AI_MODEL） |
 | -ai-restart-threshold | 5 | 容器重启次数达到多少算异常 |
 
 AI Key 只从环境变量读（避免出现在 `ps` 里）：`FAULTLAB_AI_API_KEY`。
@@ -228,7 +228,7 @@ dashboard 不做直接清理；删除请求返回 200 后，CR 可能短暂处�
 {
   "status": {
     "enabled": true, "mode": "live", "provider": "rules",
-    "model": "deepseek-chat", "hasApiKey": false,
+    "model": "deepseek-flash", "hasApiKey": false,
     "autoRemediate": false, "namespaces": ["faultlab"],
     "intervalSeconds": 20, "counts": {"total": 1, "open": 1, "awaiting": 1}
   },
