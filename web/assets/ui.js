@@ -171,7 +171,10 @@ const PHASES = {
 };
 
 export function phaseMeta(phase) {
-  return PHASES[phase] || { label: phase || "未知", tone: "neutral", stage: 0, active: false };
+  // 新建的 CR 在 controller 写 status 之前 phase 是空串；
+  // 它不是「未知」，而是「待开始」。
+  if (!phase) return PHASES.Pending;
+  return PHASES[phase] || { label: phase, tone: "neutral", stage: 0, active: false };
 }
 
 const VERDICTS = {
