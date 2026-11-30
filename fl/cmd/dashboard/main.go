@@ -1,9 +1,12 @@
-// Command dashboard 启动一个只读的韧性验证控制台。
+// Command dashboard 启动一个韧性验证控制台。
 //
 // 它与 cmd/manager 的关系：
 //
-//	manager     跑状态机、写 status —— 唯一会改集群的进程
-//	dashboard   只读快照 + 静态前端 —— 挂了也不影响任何实验
+//	manager     跑状态机、注入/恢复故障、写 status
+//	dashboard   只读快照 + 创建/停止 ResilienceTest + 静态前端
+//
+// dashboard 的写操作只碰 CR，不直接改 Pod/tc；真正注入和恢复
+// 仍然由 manager 执行。dashboard 挂了不影响正在跑的实验。
 //
 // 为什么单独一个进程而不是塞进 manager：
 //   - 监控台崩溃不能连累正在观测的实验；
@@ -13,9 +16,9 @@
 //
 // 用法：
 //
+//	go run ./cmd/dashboard                       # 读当前 kubeconfig（默认只监听本机）
+//	go run ./cmd/dashboard -addr :9090           # 允许局域网访问（无鉴权，谨慎）
 //	go run ./cmd/dashboard -demo                 # 纯演示，不连集群
-//	go run ./cmd/dashboard                       # 读当前 kubeconfig
-//	go run ./cmd/dashboard -addr 127.0.0.1:9090  # 指定监听地址
 //	go run ./cmd/dashboard -web ../web           # 指定前端目录
 package main
 
@@ -42,14 +45,17 @@ func main() {
 		demo         bool
 		demoFallback bool
 	)
-	flag.StringVar(&addr, "addr", ":9090", "监听地址，例如 :9090 或 127.0.0.1:9090")
+	flag.StringVar(&addr, "addr", "127.0.0.1:9090", "监听地址；局域网访问用 :9090（无鉴权，慎用）")
 	flag.StringVar(&webDir, "web", "", "前端静态目录；默认自动查找 web/ 或 ../web")
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig 路径；默认走 KUBECONFIG / ~/.kube/config / in-cluster")
 	flag.BoolVar(&demo, "demo", false, "强制演示模式：完全不连接集群")
-	flag.BoolVar(&demoFallback, "demo-fallback", true, "集群不可达时回退到演示数据（页面上会明确标注）")
+	flag.BoolVar(&demoFallback, "demo-fallback", false, "集群不可达时回退到演示数据（默认关闭，页面上会明确标注）")
 	flag.Parse()
 
 	logger := log.New(os.Stderr, "dashboard ", log.LstdFlags)
+	if !isLoopbackAddr(addr) {
+		logger.Printf("警告：控制台没有鉴权，且允许创建/删除 ResilienceTest；当前监听 %s，请勿直接暴露到公网", addr)
+	}
 
 	srv, err := dashboard.NewServer(dashboard.Options{
 		WebDir:       webDir,
@@ -88,6 +94,21 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Printf("关闭超时: %v", err)
 	}
+}
+
+// isLoopbackAddr 判断监听地址是否只在本机。写权限 + 无鉴权时，
+// 这个判断决定是否打印安全警告。
+func isLoopbackAddr(addr string) bool {
+	// ":9090" 表示监听所有网卡，不是 loopback。
+	if strings.HasPrefix(addr, ":") {
+		return false
+	}
+	host := addr
+	if i := strings.LastIndex(addr, ":"); i >= 0 {
+		host = addr[:i]
+	}
+	host = strings.Trim(host, "[]")
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 // browseURL 把 ":9090" 这种监听地址变成能直接点开的 URL。

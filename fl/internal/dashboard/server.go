@@ -8,12 +8,15 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // Options 是控制台服务的启动参数。
@@ -26,11 +29,14 @@ type Options struct {
 	Logger       *log.Logger
 }
 
-// Server 是只读控制台的 HTTP 入口。
+// Server 是控制台的 HTTP 入口。
+//
+// 读路径是只读快照；写路径只有「创建 / 删除 ResilienceTest」两条，
+// 不提供直接操作 Pod 或 tc 的接口。
 //
 // 缓存 2 秒：浏览器有多个标签页、或用户疯狂点刷新时，
 // 不应该把 API Server 打出一串 List。2s 足够让「刷新」
-// 有感知，又不会让页面显示过期数据。
+// 有感知，又不会让页面显示过期数据。写操作成功后会主动失效缓存。
 type Server struct {
 	opts      Options
 	log       *log.Logger
@@ -47,11 +53,11 @@ type Server struct {
 
 // NewServer 构造服务。
 //
-// 一个刻意的取舍：kubeconfig 不存在时默认不启动失败，而是
-// 回退演示模式（DemoFallback 默认 true）。原因是这个仓库的
-// 第一读者是简历/面试官 —— 他 clone 下来执行 `go run ./cmd/dashboard`
-// 就应该看到页面，而不是一行 kubeconfig 报错。
-// 但页面上会明确标注数据来源，不会把演示数据伪装成真实集群。
+// 默认是「真实集群」模式：kubeconfig 加载失败就直接报错，
+// 不会偷偷回退到演示数据。要看演示数据请显式传 -demo；
+// 只有显式打开 -demo-fallback 才会在集群不可达时回退。
+// 这是刻意的：一个带写操作的控制台，如果用户以为自己在看真实集群、
+// 实际却是演示快照，比一行 kubeconfig 报错危险得多。
 func NewServer(opts Options) (*Server, error) {
 	if opts.Logger == nil {
 		opts.Logger = log.New(os.Stderr, "dashboard ", log.LstdFlags)
@@ -101,6 +107,8 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 	mux.HandleFunc("GET /api/v1/snapshot", s.handleSnapshot)
+	mux.HandleFunc("POST /api/v1/experiments", s.handleCreateExperiment)
+	mux.HandleFunc("DELETE /api/v1/experiments/{namespace}/{name}", s.handleDeleteExperiment)
 	mux.Handle("/", http.HandlerFunc(s.handleStatic))
 	return recoverMiddleware(s.log, securityHeaders(mux))
 }
@@ -159,10 +167,131 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		mode = "demo"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok",
-		"mode":   mode,
-		"time":   time.Now().UTC(),
+		"status":   "ok",
+		"mode":     mode,
+		"writable": s.writable(),
+		"time":     time.Now().UTC(),
 	})
+}
+
+// writable 表示写接口是否可用。演示模式（包括静态站）永远不可写：
+// 页面上看到的操作按钮必须和后端的真实能力一致，不能点下去才发现 409。
+func (s *Server) writable() bool {
+	return s.collector != nil && !s.opts.Demo
+}
+
+// handleCreateExperiment 接收前端「运行实验」表单。
+//
+// 安全边界：
+//  1. 只接受 application/json，拒绝表单跨站提交；
+//  2. Origin 必须与 Host 一致（没有 Origin 的 curl 例外）；
+//  3. 请求体限制 64 KiB；
+//  4. 所有校验在创建 CR 之前完成，错误返回 400 而不是 500。
+func (s *Server) handleCreateExperiment(w http.ResponseWriter, r *http.Request) {
+	if !s.writable() {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "当前是演示模式，不能创建实验；请连接真实集群后重试",
+		})
+		return
+	}
+	if !sameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{
+			"error": "Content-Type 必须是 application/json",
+		})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	defer r.Body.Close()
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	var req CreateExperimentRequest
+	if err := dec.Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求 JSON 不合法: " + shortErr(err)})
+		return
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求体只能包含一个 JSON 对象"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	exp, err := s.collector.CreateExperiment(ctx, req)
+	if err != nil {
+		writeJSON(w, actionStatus(err), map[string]string{"error": shortErr(err)})
+		return
+	}
+	s.invalidate()
+	s.log.Printf("创建实验 %s/%s target=%s/%s fault=%s",
+		exp.Namespace, exp.Name, exp.Spec.Target.Namespace, exp.Spec.Target.Selector, exp.Spec.Fault.Type)
+	writeJSON(w, http.StatusCreated, map[string]any{"experiment": exp})
+}
+
+// handleDeleteExperiment 删除 CR = 停止实验。controller 的 finalizer
+// 负责撤销 tc / 清理临时容器，dashboard 不做任何直接清理。
+func (s *Server) handleDeleteExperiment(w http.ResponseWriter, r *http.Request) {
+	if !s.writable() {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "当前是演示模式，不能停止实验",
+		})
+		return
+	}
+	if !sameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+		return
+	}
+	namespace := r.PathValue("namespace")
+	name := r.PathValue("name")
+	if errs := validation.IsDNS1123Label(namespace); len(errs) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "namespace 不合法"})
+		return
+	}
+	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "实验名称不合法"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	if err := s.collector.DeleteExperiment(ctx, namespace, name); err != nil {
+		writeJSON(w, actionStatus(err), map[string]string{"error": shortErr(err)})
+		return
+	}
+	s.invalidate()
+	s.log.Printf("停止实验 %s/%s", namespace, name)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted":   true,
+		"namespace": namespace,
+		"name":      name,
+	})
+}
+
+// sameOrigin 防 CSRF 的最后一道低成本防线。
+// 没有 Origin 的请求（curl / 本机脚本）放行；有 Origin 时 host 必须一致。
+// 真正的防误用仍然靠「默认只监听 127.0.0.1 + 无鉴权时不要暴露公网」。
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+// invalidate 在写操作后清掉 2s 快照缓存，避免前端刚创建实验
+// 跳到详情页却看到「找不到」。
+func (s *Server) invalidate() {
+	s.mu.Lock()
+	s.cache = nil
+	s.cacheAt = time.Time{}
+	s.mu.Unlock()
 }
 
 func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {

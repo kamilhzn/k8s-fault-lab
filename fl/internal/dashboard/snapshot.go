@@ -1,9 +1,10 @@
-// Package dashboard 提供只读的集群状态快照与 Web 控制台。
+// Package dashboard 提供集群状态快照与 Web 控制台。
 //
 // 设计原则（面试要讲）：
 //
-//  1. 只读。控制台不提供「注入故障」按钮，避免把演示面板变成
-//     误操作入口。写操作仍然只走 kubectl apply / CLI。
+//  1. 读路径只读，写路径只有「创建 / 删除 ResilienceTest」两条。
+//     不提供直接 kill Pod / 改 tc 的按钮：故障必须有 spec、必须走
+//     controller 的 finalizer 才能可靠撤销。
 //  2. 前端零构建。所有页面用原生 ES Module + 手写 CSS，不依赖
 //     node_modules、CDN 或构建步骤 —— clone 下来就能跑，公开仓库
 //     不会因为 npm 供应链多出一堆噪音。
@@ -12,7 +13,7 @@
 //     展示永远可用，同时在页面上明确标注「演示数据」。
 //
 // 与 manager 的关系：这里【不】复用 controller 的缓存，也不注册
-// informer。监控台是旁路只读视图，它的数据新鲜度要求低于
+// informer。控制台是旁路视图（读快照 + 写 CR），数据新鲜度要求低于
 // controller 的状态机；每次请求直接 List 一次 API Server 足够了。
 package dashboard
 
@@ -71,6 +72,7 @@ type Summary struct {
 	NodesReady  int `json:"nodesReady"`
 	Pods        int `json:"pods"`
 	PodsRunning int `json:"podsRunning"`
+	PodsReady   int `json:"podsReady"`
 	PodsPending int `json:"podsPending"`
 	PodsFailed  int `json:"podsFailed"`
 	Namespaces  int `json:"namespaces"`
@@ -411,6 +413,12 @@ func buildSummary(s *Snapshot) Summary {
 		}
 	}
 	for _, p := range s.Pods {
+		// Running 不等于 Ready：CrashLoopBackOff / 探针失败时
+		// phase 仍是 Running，但容器没就绪。首页的「就绪 Pod」
+		// 和健康判断必须用 Ready，否则会把坏 Pod 显示成健康。
+		if p.Ready {
+			sum.PodsReady++
+		}
 		switch p.Phase {
 		case "Running":
 			sum.PodsRunning++

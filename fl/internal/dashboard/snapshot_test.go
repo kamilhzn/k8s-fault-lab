@@ -55,7 +55,7 @@ func TestDemoSnapshotShape(t *testing.T) {
 		t.Errorf("集群对象数量不符合演示数据: pods=%d nodes=%d ns=%d deployments=%d",
 			len(snap.Pods), len(snap.Nodes), len(snap.Namespaces), len(snap.Deployments))
 	}
-	if snap.Summary.Pods != 6 || snap.Summary.PodsRunning != 6 || snap.Summary.NodesReady != 1 {
+	if snap.Summary.Pods != 6 || snap.Summary.PodsRunning != 6 || snap.Summary.PodsReady != 6 || snap.Summary.NodesReady != 1 {
 		t.Errorf("summary 不一致: %+v", snap.Summary)
 	}
 
@@ -262,14 +262,16 @@ func TestBuildSummary(t *testing.T) {
 	snap := &Snapshot{
 		Nodes: []Node{{Ready: true}, {Ready: false}},
 		Pods: []Pod{
-			{Phase: "Running"}, {Phase: "Running"}, {Phase: "Pending"}, {Phase: "Failed"},
+			{Phase: "Running", Ready: true}, {Phase: "Running", Ready: false},
+			{Phase: "Pending"}, {Phase: "Failed"},
 		},
 		Namespaces:  []Namespace{{}, {}},
 		Deployments: []Deployment{{}},
 	}
 	sum := buildSummary(snap)
 	if sum.Nodes != 2 || sum.NodesReady != 1 || sum.Pods != 4 || sum.PodsRunning != 2 ||
-		sum.PodsPending != 1 || sum.PodsFailed != 1 || sum.Namespaces != 2 || sum.Deployments != 1 {
+		sum.PodsReady != 1 || sum.PodsPending != 1 || sum.PodsFailed != 1 ||
+		sum.Namespaces != 2 || sum.Deployments != 1 {
 		t.Errorf("summary = %+v", sum)
 	}
 }
