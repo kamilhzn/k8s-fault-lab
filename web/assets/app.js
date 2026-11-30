@@ -20,6 +20,7 @@ import {
   renderOverview, renderExperiments, renderCommitments, renderCluster,
   renderExperimentDetail, renderRun, RUN_TEMPLATES, hypothesisRowHtml,
 } from "./views.js";
+import { renderAIOps, renderIncidentDetail } from "./aiops.js";
 import { fmtRelative, icon, parseDate } from "./ui.js";
 
 const state = {
@@ -37,6 +38,11 @@ const state = {
   commitFilter: "all",
   autoRefresh: true,
   routeKey: "",
+  aiops: null,
+  aiopsDetail: null,
+  aiopsDetailId: "",
+  aiopsError: null,
+  aiopsLoading: false,
 };
 
 const AUTO_REFRESH_MS = 10000;
@@ -121,6 +127,87 @@ function normalize(raw, fallbackReason) {
   if (!data.generatedAt) data.generatedAt = new Date().toISOString();
   data.fallbackReason = fallbackReason || null;
   return data;
+}
+
+function normalizeAIOps(raw) {
+  const data = Object.assign({}, raw || {});
+  data.status = data.status || {};
+  data.incidents = data.incidents || [];
+  data.demo = data.status.mode === "demo" || data.demo === true;
+  if (data.demo) {
+    if (!data.generatedAt) {
+      data.generatedAt = data.status.startedAt || new Date().toISOString();
+    }
+    rebaseDemoTimes(data);
+  }
+  return data;
+}
+
+async function loadAIOps(options) {
+  const silent = Boolean(options && options.silent);
+  if (!state.aiops) {
+    state.aiopsLoading = true;
+    if (!silent) render();
+  }
+  try {
+    const raw = await fetchJSON("./api/v1/aiops");
+    state.aiops = normalizeAIOps(raw);
+    state.aiopsError = null;
+  } catch (err) {
+    // 纯静态托管（GitHub Pages）没有 API，加载内置样例；
+    // 其他错误必须报错，不能把样例伪装成实时事件。
+    if (err && err.status === 404) {
+      try {
+        const raw = await fetchJSON("./demo/aiops.json");
+        state.aiops = normalizeAIOps(raw);
+        state.aiops.demo = true;
+        state.aiopsError = null;
+      } catch (demoErr) {
+        state.aiopsError = "无法加载 AIOps 数据：" + String(err.message || err) +
+          "；内置演示数据也不可用：" + String(demoErr.message || demoErr);
+      }
+    } else {
+      state.aiopsError = "无法读取 AIOps 状态：" + String((err && err.message) || err) +
+        "。请确认 dashboard 以 live 模式运行，或显式使用 -demo。";
+    }
+  }
+  state.aiopsLoading = false;
+  if (state.route.name === "incident") {
+    await loadIncident(state.route.id, { silent: true });
+    return;
+  }
+  if (state.route.name === "aiops") {
+    render({ preserveFocus: silent, resetScroll: false });
+  }
+}
+
+async function loadIncident(id, options) {
+  const silent = Boolean(options && options.silent);
+  state.aiopsDetailId = id;
+  if (state.aiops && state.aiops.demo) {
+    const found = (state.aiops.incidents || []).find((inc) => inc.id === id);
+    state.aiopsDetail = found || null;
+    if (!found) state.aiopsError = "演示数据里没有这个事件：" + id;
+    if (state.route.name === "incident") render({ preserveFocus: silent, resetScroll: false });
+    return;
+  }
+  try {
+    const raw = await fetchJSON("./api/v1/incidents/" + encodeURIComponent(id));
+    state.aiopsDetail = raw.incident || raw;
+    state.aiopsError = null;
+  } catch (err) {
+    state.aiopsDetail = null;
+    state.aiopsError = "无法读取事件详情：" + String((err && err.message) || err);
+  }
+  if (state.route.name === "incident") {
+    render({ preserveFocus: silent, resetScroll: false });
+  }
+}
+
+function refreshCurrent(options) {
+  if (state.route.name === "aiops") return loadAIOps(options);
+  if (state.route.name === "incident") return loadIncident(state.route.id, options);
+  return load(options);
 }
 
 async function fetchJSON(url) {
@@ -220,11 +307,22 @@ function parseRoute() {
   if (parts[0] === "run") return { name: "run" };
   if (parts[0] === "commitments") return { name: "commitments" };
   if (parts[0] === "cluster") return { name: "cluster" };
+  if (parts[0] === "aiops") {
+    if (parts.length >= 2) {
+      try {
+        return { name: "incident", id: decodeURIComponent(parts[1]) };
+      } catch (err) {
+        return { name: "notfound" };
+      }
+    }
+    return { name: "aiops" };
+  }
   return { name: "notfound" };
 }
 
 function routeKey(route) {
   if (route.name === "experiment") return "experiment:" + route.ns + "/" + route.exp;
+  if (route.name === "incident") return "incident:" + route.id;
   return route.name;
 }
 
@@ -257,7 +355,15 @@ function render(options) {
   else if (route.name === "commitments") html = renderCommitments(state);
   else if (route.name === "cluster") html = renderCluster(state);
   else if (route.name === "experiment") html = renderExperimentDetail(state, route.ns, route.exp);
-  else html = renderNotFound();
+  else if (route.name === "aiops") {
+    if (state.aiopsError) html = renderAIOpsError();
+    else if (!state.aiops) html = renderAIOpsSkeleton();
+    else html = renderAIOps(state);
+  } else if (route.name === "incident") {
+    if (state.aiopsError && !state.aiopsDetail) html = renderAIOpsError();
+    else if (!state.aiops) html = renderAIOpsSkeleton();
+    else html = renderIncidentDetail(state, route.id);
+  } else html = renderNotFound();
 
   view.innerHTML = html;
   updateChrome();
@@ -303,6 +409,20 @@ function renderNotFound() {
     '<a class="btn" href="#/overview">回到总览</a></div>';
 }
 
+function renderAIOpsError() {
+  return '<div class="error-state">' + icon("alert", 34) +
+    "<h2>无法读取 AI 运维</h2><p>" + escape(state.aiopsError) + "</p>" +
+    '<p class="error-hint">AIOps 只在 live dashboard 中运行；纯静态演示会读取 web/demo/aiops.json。</p>' +
+    '<button type="button" class="btn" data-action="refresh">' + icon("refresh", 15) + " 重新加载</button></div>";
+}
+
+function renderAIOpsSkeleton() {
+  return '<div class="skeleton"><div class="sk-head"><span class="sk-line sk-line--sm"></span>' +
+    '<span class="sk-line sk-line--lg"></span></div>' +
+    '<div class="sk-kpis">' + '<div class="sk-card"></div>'.repeat(4) + "</div>" +
+    '<div class="sk-columns"><div class="sk-panel sk-panel--wide"></div><div class="sk-panel"></div></div></div>';
+}
+
 function escape(value) {
   return String(value === undefined || value === null ? "" : value)
     .replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
@@ -319,6 +439,8 @@ const PAGE_META = {
   commitments: ["COMMITMENTS", "承诺"],
   cluster: ["CLUSTER", "集群"],
   experiment: ["EXPERIMENT DETAIL", "实验详情"],
+  aiops: ["AI OPS", "AI 运维"],
+  incident: ["INCIDENT DETAIL", "事件详情"],
   notfound: ["NOT FOUND", "页面不存在"],
 };
 
@@ -331,6 +453,7 @@ function updateChrome() {
     const exp = (s.experiments || []).find((e) => e.namespace === route.ns && e.name === route.exp);
     if (exp) docTitle = exp.name;
   }
+  if (route.name === "incident" && route.id) docTitle = route.id;
   const eyebrowEl = document.getElementById("page-eyebrow");
   const titleEl = document.getElementById("page-title");
   if (eyebrowEl) eyebrowEl.textContent = meta[0];
@@ -339,7 +462,9 @@ function updateChrome() {
   if (titleEl) titleEl.textContent = meta[1];
   document.title = docTitle + " · FaultLab";
 
-  const activeNav = route.name === "experiment" ? "experiments" : route.name;
+  const activeNav = route.name === "experiment" ? "experiments" : route.name === "incident" ? "aiops" : route.name;
+  const nsWrap = document.querySelector(".ns-select");
+  if (nsWrap) nsWrap.hidden = route.name === "aiops" || route.name === "incident";
   document.querySelectorAll("[data-nav]").forEach((el) => {
     const on = el.dataset.nav === activeNav;
     el.classList.toggle("is-active", on);
@@ -694,6 +819,61 @@ async function submitRun(form) {
   }
 }
 
+async function aiopsScan() {
+  try {
+    await apiWrite("POST", "./api/v1/aiops/scan");
+    showToast("巡检完成，事件已刷新");
+    await loadAIOps({ silent: true });
+  } catch (err) {
+    showToast("巡检失败：" + String(err.message || err), "warn");
+  }
+}
+
+async function approveIncident(id) {
+  const ids = Array.from(document.querySelectorAll("[data-action-id]:checked"))
+    .map((el) => el.dataset.actionId);
+  if (!ids.length) {
+    showToast("请先选择要执行的修复动作", "warn");
+    return;
+  }
+  const ok = window.confirm("执行选中的 " + ids.length + " 个修复动作？\n\n" +
+    "动作会再次经过 namespace 白名单和目标归属校验；执行后进入观察窗口。");
+  if (!ok) return;
+  try {
+    await apiWrite("POST", "./api/v1/incidents/" + encodeURIComponent(id) + "/actions", { actionIds: ids });
+    showToast("修复已开始执行");
+    await loadAIOps({ silent: true });
+  } catch (err) {
+    showToast("执行失败：" + String(err.message || err), "warn");
+  }
+}
+
+async function ignoreIncident(id) {
+  const reason = window.prompt("忽略这个事件的原因（可留空）：", "已确认，非本次变更引入");
+  if (reason === null) return;
+  try {
+    await apiWrite("POST", "./api/v1/incidents/" + encodeURIComponent(id) + "/ignore", { reason });
+    showToast("已忽略该事件");
+    state.aiopsDetail = null;
+    location.hash = "#/aiops";
+    await loadAIOps({ silent: true });
+  } catch (err) {
+    showToast("忽略失败：" + String(err.message || err), "warn");
+  }
+}
+
+async function reanalyzeIncident(id) {
+  const ok = window.confirm("用最新证据重新分析这个事件？\n\n会重新采集 Pod/事件/日志，并替换当前修复建议。");
+  if (!ok) return;
+  try {
+    await apiWrite("POST", "./api/v1/incidents/" + encodeURIComponent(id) + "/reanalyze");
+    showToast("已开始重新分析");
+    await loadAIOps({ silent: true });
+  } catch (err) {
+    showToast("重新分析失败：" + String(err.message || err), "warn");
+  }
+}
+
 async function stopExperiment(namespace, name) {
   if (!namespace || !name) return;
   const ok = window.confirm("停止实验 " + name + "？\n\n会删除 ResilienceTest；controller 会撤销已注入的故障。");
@@ -713,7 +893,7 @@ let refreshTimer = null;
 function scheduleAutoRefresh() {
   if (refreshTimer) clearInterval(refreshTimer);
   refreshTimer = setInterval(() => {
-    if (state.autoRefresh && !document.hidden) load({ silent: true });
+    if (state.autoRefresh && !document.hidden) refreshCurrent({ silent: true });
   }, AUTO_REFRESH_MS);
 }
 
@@ -752,7 +932,11 @@ function bindEvents() {
     const action = target.closest("[data-action]");
     if (action) {
       const name = action.dataset.action;
-      if (name === "refresh") load({ silent: false });
+      if (name === "refresh") refreshCurrent({ silent: false });
+      else if (name === "aiops-scan") aiopsScan();
+      else if (name === "incident-approve") approveIncident(action.dataset.id);
+      else if (name === "incident-ignore") ignoreIncident(action.dataset.id);
+      else if (name === "incident-reanalyze") reanalyzeIncident(action.dataset.id);
       else if (name === "toggle-auto") {
         state.autoRefresh = !state.autoRefresh;
         updateChrome();
@@ -811,19 +995,28 @@ function bindEvents() {
     updateChrome();
     showToast(state.autoRefresh ? "已恢复自动刷新" : "已暂停自动刷新");
   });
-  document.getElementById("refresh-btn").addEventListener("click", () => load({ silent: false }));
+  document.getElementById("refresh-btn").addEventListener("click", () => refreshCurrent({ silent: false }));
 
   window.addEventListener("hashchange", () => {
     state.route = parseRoute();
     const key = routeKey(state.route);
     const reset = key !== state.routeKey;
     state.routeKey = key;
+    if (state.route.name === "incident" && state.aiopsDetail && state.aiopsDetail.id !== state.route.id) {
+      state.aiopsDetail = null;
+    }
     render({ resetScroll: reset });
+    if (state.route.name === "aiops" && !state.aiops) {
+      loadAIOps({ silent: true });
+    } else if (state.route.name === "incident") {
+      if (!state.aiops) loadAIOps({ silent: true });
+      else loadIncident(state.route.id, { silent: true });
+    }
   });
 
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden && state.autoRefresh && state.lastLoaded && Date.now() - state.lastLoaded > AUTO_REFRESH_MS) {
-      load({ silent: true });
+      refreshCurrent({ silent: true });
     }
   });
 }
@@ -841,6 +1034,7 @@ function boot() {
   bindEvents();
   scheduleAutoRefresh();
   load({ silent: false });
+  loadAIOps({ silent: true });
 }
 
 boot();

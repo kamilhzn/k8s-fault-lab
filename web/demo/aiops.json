@@ -1,0 +1,465 @@
+{
+  "generatedAt": "2026-11-30T13:40:00Z",
+  "status": {
+    "enabled": true,
+    "mode": "demo",
+    "provider": "openai-compatible",
+    "model": "deepseek-chat",
+    "baseURL": "api.deepseek.com",
+    "hasApiKey": true,
+    "autoRemediate": false,
+    "namespaces": [
+      "faultlab"
+    ],
+    "intervalSeconds": 20,
+    "dataDir": "~/.faultlab/aiops",
+    "startedAt": "2026-11-30T12:00:00Z",
+    "lastScanAt": "2026-11-30T13:39:30Z",
+    "scanning": false,
+    "counts": {
+      "total": 3,
+      "open": 1,
+      "awaiting": 1,
+      "resolved": 1,
+      "ignored": 1,
+      "failed": 0
+    }
+  },
+  "incidents": [
+    {
+      "id": "INC-20261130-132200-a1b2",
+      "key": "faultlab/Deployment/crash/CrashLoopBackOff",
+      "status": "awaiting_approval",
+      "severity": "critical",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "faultlab",
+        "name": "crash"
+      },
+      "alerts": [
+        {
+          "key": "faultlab/Deployment/crash/CrashLoopBackOff",
+          "targetKind": "Deployment",
+          "namespace": "faultlab",
+          "targetName": "crash",
+          "pod": "crash-6c7f5f6645-x2k9p",
+          "reason": "CrashLoopBackOff",
+          "message": "容器 probe 处于 CrashLoopBackOff：back-off 20s restarting failed container",
+          "severity": "critical",
+          "count": 6,
+          "firstSeen": "2026-11-30T13:20:00Z",
+          "lastSeen": "2026-11-30T13:22:00Z"
+        }
+      ],
+      "evidence": {
+        "collectedAt": "2026-11-30T13:22:00Z",
+        "cluster": {
+          "context": "k3s-lab",
+          "version": "v1.36.5+k3s1",
+          "nodes": 1,
+          "nodesReady": 1
+        },
+        "workload": {
+          "kind": "Deployment",
+          "namespace": "faultlab",
+          "name": "crash",
+          "desired": 1,
+          "ready": 0,
+          "available": 0,
+          "image": "localhost:5000/probe:v1",
+          "selector": "app=crash",
+          "revision": "5",
+          "revisions": 5,
+          "conditions": [
+            "Progressing=False ProgressDeadlineExceeded: ReplicaSet has timed out progressing."
+          ]
+        },
+        "pods": [
+          {
+            "name": "crash-6c7f5f6645-x2k9p",
+            "namespace": "faultlab",
+            "node": "k8s-lab",
+            "phase": "Running",
+            "ready": false,
+            "restarts": 7,
+            "ageSeconds": 420,
+            "containers": [
+              {
+                "name": "probe",
+                "image": "localhost:5000/probe:v1",
+                "state": "waiting",
+                "reason": "CrashLoopBackOff",
+                "ready": false,
+                "restarts": 7
+              }
+            ]
+          }
+        ],
+        "events": [
+          {
+            "time": "2026-11-30T13:21:50Z",
+            "type": "Warning",
+            "reason": "BackOff",
+            "object": "Pod/crash-6c7f5f6645-x2k9p",
+            "message": "Back-off restarting failed container probe in pod crash-6c7f5f6645-x2k9p",
+            "count": 8
+          },
+          {
+            "time": "2026-11-30T13:20:05Z",
+            "type": "Warning",
+            "reason": "Failed",
+            "object": "Pod/crash-6c7f5f6645-x2k9p",
+            "message": "Error: container exited with code 1",
+            "count": 4
+          }
+        ],
+        "logs": [
+          {
+            "pod": "crash-6c7f5f6645-x2k9p",
+            "container": "probe",
+            "previous": false,
+            "text": "2026/11/30 13:20:01 [FATAL] FAIL_ON_START=1，模拟启动失败，退出码 1"
+          },
+          {
+            "pod": "crash-6c7f5f6645-x2k9p",
+            "container": "probe",
+            "previous": true,
+            "text": "2026/11/30 13:19:41 [FATAL] FAIL_ON_START=1，模拟启动失败，退出码 1"
+          }
+        ],
+        "notes": [
+          "容器日志为尾部截断，可能包含业务数据"
+        ]
+      },
+      "diagnosis": {
+        "summary": "crash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。",
+        "rootCause": "Deployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。",
+        "impact": "crash 是单副本工作负载，当前 0 个可用副本，服务不可用。",
+        "severity": "critical",
+        "confidence": 0.87,
+        "evidenceRefs": [
+          "alert:CrashLoopBackOff",
+          "log:crash-6c7f5f6645-x2k9p/probe",
+          "deployment:crash revision 5"
+        ],
+        "verification": "观察 Deployment availableReplicas 是否恢复为 1，Pod 是否 Ready，CrashLoopBackOff 是否消失。",
+        "followUps": [
+          "回滚后确认 revision 4 的模板中 FAIL_ON_START=0",
+          "在 CI 中阻止把 FAIL_ON_START=1 带到非演练环境",
+          "给 crash 增加启动失败告警的 runbook 链接"
+        ],
+        "source": "llm",
+        "model": "deepseek-chat",
+        "usage": {
+          "promptTokens": 2310,
+          "completionTokens": 418,
+          "totalTokens": 2728
+        },
+        "promptVersion": "faultlab-aiops-v1"
+      },
+      "actions": [
+        {
+          "id": "a1",
+          "tool": "rollback_deployment",
+          "args": {
+            "namespace": "faultlab",
+            "name": "crash"
+          },
+          "reason": "工作负载有 5 个历史版本，回滚到 revision 4 可直接撤销 FAIL_ON_START=1 的模板变更。",
+          "risk": "medium",
+          "status": "proposed"
+        },
+        {
+          "id": "a2",
+          "tool": "restart_deployment",
+          "args": {
+            "namespace": "faultlab",
+            "name": "crash"
+          },
+          "reason": "若回滚不可用，滚动重启可排除瞬时故障；但无法修复 FAIL_ON_START=1，作为备选。",
+          "risk": "low",
+          "status": "proposed"
+        }
+      ],
+      "report": "# 事件报告 · INC-20261130-132200-a1b2\n\n> crash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 等待人工确认 |\n| 严重度 | critical |\n| 目标 | `Deployment/faultlab/crash` |\n| 创建时间 | 2026-11-30T13:22:00Z |\n| 最后更新 | 2026-11-30T13:23:10Z |\n| 分析来源 | 大模型（OpenAI-compatible） |\n\n## 1. 摘要\n\ncrash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。\n\n**根因判断**：Deployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。\n\n**置信度**：87%\n\n## 2. 影响与时间线\n\ncrash 是单副本工作负载，当前 0 个可用副本，服务不可用。\n\n| 时间 | 事件 |\n|---|---|\n| 13:20:00 | 首次检测到异常 |\n| 13:21:00 | CrashLoopBackOff 连续 4 次 |\n| 13:22:00 | 报告生成，等待人工确认回滚 |\n\n## 3. 证据（系统自动截取）\n\n> 证据在告警时刻冻结；模型拿到的就是这份内容，不能再调用工具查询。\n\n### 3.1 集群\n\n- context：`k3s-lab`\n- 版本：v1.36.5+k3s1\n- 节点：1 Ready / 1\n\n### 3.2 工作负载\n\n- `faultlab/crash`：Ready 0 / Desired 1，Available 0，历史版本 5\n- 镜像：`localhost:5000/probe:v1`\n\n### 3.3 Pod\n\n| Pod | Phase | Ready | Restarts | 容器状态 |\n|---|---|---|---|---|\n| `crash-6c7f5f6645-x2k9p` | Running | false | 7 | probe:waiting/CrashLoopBackOff |\n\n### 3.5 容器日志（尾部截断）\n\n**crash-6c7f5f6645-x2k9p/probe**\n\n```text\n2026/11/30 13:20:01 [FATAL] FAIL_ON_START=1，模拟启动失败，退出码 1\n```\n\n## 4. 根因分析\n\nDeployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1；kubelet 反复重启，Pod 进入 CrashLoopBackOff。\n\n**引用证据**：\n- `alert:CrashLoopBackOff`\n- `log:crash-6c7f5f6645-x2k9p/probe`\n- `deployment:crash revision 5`\n\n## 5. 处置\n\n| # | 工具 | 风险 | 状态 | 结果 |\n|---|---|---|---|---|\n| a1 | `rollback_deployment` | medium | 待确认 | 回滚到 revision 4 |\n| a2 | `restart_deployment` | low | 待确认 | 若回滚不可用则滚动重启 |\n\n## 6. 验证\n\n观察 Deployment availableReplicas 是否恢复为 1，Pod 是否 Ready，CrashLoopBackOff 是否消失。\n\n## 7. 后续建议\n\n- 回滚后确认 revision 4 的模板中 FAIL_ON_START=0\n- 在 CI 中阻止把 FAIL_ON_START=1 带到非演练环境\n- 给 crash 增加启动失败告警的 runbook 链接\n\n## 8. 分析元数据\n\n- 报告生成器：FaultLab AIOps\n- 分析来源：大模型（OpenAI-compatible）\n- 模型：deepseek-chat\n- Prompt：faultlab-aiops-v1\n- Token：prompt=2310 completion=418 total=2728\n- 证据采集：2026-11-30T13:22:00Z（告警时刻）\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
+      "summary": "crash 容器启动后立即退出，Deployment 0/1 可用；日志指向 FAIL_ON_START=1。",
+      "rootCause": "Deployment 模板中 FAIL_ON_START=1 导致进程在启动阶段 exit 1。",
+      "confidence": 0.87,
+      "analysisSource": "llm",
+      "verification": "等待人工确认回滚；尚未执行修复。",
+      "createdAt": "2026-11-30T13:22:00Z",
+      "updatedAt": "2026-11-30T13:23:10Z",
+      "firstSeen": "2026-11-30T13:20:00Z",
+      "lastSeen": "2026-11-30T13:23:00Z"
+    },
+    {
+      "id": "INC-20261130-130500-c3d4",
+      "key": "faultlab/Deployment/probe/ReplicasNotReady",
+      "status": "resolved",
+      "severity": "warning",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "faultlab",
+        "name": "probe"
+      },
+      "alerts": [
+        {
+          "key": "faultlab/Deployment/probe/ReplicasNotReady",
+          "targetKind": "Deployment",
+          "namespace": "faultlab",
+          "targetName": "probe",
+          "pod": "probe-5b8988bf9d-vdv66",
+          "reason": "ReplicasNotReady",
+          "message": "Deployment 期望 3 个副本，仅 2 个 Ready",
+          "severity": "warning",
+          "count": 3,
+          "firstSeen": "2026-11-30T13:05:00Z",
+          "lastSeen": "2026-11-30T13:09:00Z"
+        }
+      ],
+      "evidence": {
+        "collectedAt": "2026-11-30T13:05:00Z",
+        "cluster": {
+          "context": "k3s-lab",
+          "version": "v1.36.5+k3s1",
+          "nodes": 1,
+          "nodesReady": 1
+        },
+        "workload": {
+          "kind": "Deployment",
+          "namespace": "faultlab",
+          "name": "probe",
+          "desired": 3,
+          "ready": 2,
+          "available": 2,
+          "image": "localhost:5000/probe:v1",
+          "selector": "app=probe",
+          "revision": "5",
+          "revisions": 5,
+          "conditions": []
+        },
+        "pods": [
+          {
+            "name": "probe-5b8988bf9d-g4l2d",
+            "namespace": "faultlab",
+            "node": "k8s-lab",
+            "phase": "Running",
+            "ready": true,
+            "restarts": 0,
+            "ageSeconds": 18000,
+            "containers": [
+              {
+                "name": "probe",
+                "image": "localhost:5000/probe:v1",
+                "state": "running",
+                "ready": true,
+                "restarts": 0
+              }
+            ]
+          },
+          {
+            "name": "probe-5b8988bf9d-pvrmc",
+            "namespace": "faultlab",
+            "node": "k8s-lab",
+            "phase": "Running",
+            "ready": true,
+            "restarts": 0,
+            "ageSeconds": 18000,
+            "containers": [
+              {
+                "name": "probe",
+                "image": "localhost:5000/probe:v1",
+                "state": "running",
+                "ready": true,
+                "restarts": 0
+              }
+            ]
+          },
+          {
+            "name": "probe-5b8988bf9d-vdv66",
+            "namespace": "faultlab",
+            "node": "k8s-lab",
+            "phase": "Pending",
+            "ready": false,
+            "restarts": 0,
+            "ageSeconds": 260,
+            "containers": [
+              {
+                "name": "probe",
+                "image": "localhost:5000/probe:v1",
+                "state": "waiting",
+                "reason": "ContainerCreating",
+                "ready": false,
+                "restarts": 0
+              }
+            ]
+          }
+        ],
+        "events": [
+          {
+            "time": "2026-11-30T13:04:40Z",
+            "type": "Warning",
+            "reason": "FailedCreatePodSandBox",
+            "object": "Pod/probe-5b8988bf9d-vdv66",
+            "message": "Failed to create pod sandbox: rpc error: code = DeadlineExceeded",
+            "count": 2
+          }
+        ],
+        "logs": [],
+        "notes": []
+      },
+      "diagnosis": {
+        "summary": "probe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。",
+        "rootCause": "一个新 Pod 卡在 ContainerCreating 超过 3 分钟，Deployment 可用副本降到 2/3；滚动重启后调度成功。",
+        "impact": "可用副本 2/3，服务仍有容量；没有触发承诺违反。",
+        "severity": "warning",
+        "confidence": 0.74,
+        "evidenceRefs": [
+          "alert:ReplicasNotReady",
+          "event:FailedCreatePodSandBox",
+          "deployment:probe 2/3"
+        ],
+        "verification": "观察窗口内未再检测到 ReplicasNotReady；3/3 Ready。",
+        "followUps": [
+          "检查节点磁盘/镜像拉取延迟，确认 ContainerCreating 是否由镜像层引起",
+          "给 Pending 超过 3 分钟增加独立告警"
+        ],
+        "source": "llm",
+        "model": "deepseek-chat",
+        "usage": {
+          "promptTokens": 1980,
+          "completionTokens": 302,
+          "totalTokens": 2282
+        },
+        "promptVersion": "faultlab-aiops-v1"
+      },
+      "actions": [
+        {
+          "id": "a1",
+          "tool": "restart_deployment",
+          "args": {
+            "namespace": "faultlab",
+            "name": "probe"
+          },
+          "reason": "滚动重启让卡住的 Pod 重新调度，同时保持 maxUnavailable=0。",
+          "risk": "low",
+          "status": "succeeded",
+          "result": "已触发 Deployment faultlab/probe 滚动重启",
+          "startedAt": "2026-11-30T13:06:10Z",
+          "finishedAt": "2026-11-30T13:06:11Z"
+        }
+      ],
+      "report": "# 事件报告 · INC-20261130-130500-c3d4\n\n> probe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 已恢复 |\n| 严重度 | warning |\n| 目标 | `Deployment/faultlab/probe` |\n| 创建时间 | 2026-11-30T13:05:00Z |\n| 恢复时间 | 2026-11-30T13:12:00Z |\n| 分析来源 | 大模型（OpenAI-compatible） |\n\n## 1. 摘要\n\nprobe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。\n\n**根因判断**：一个新 Pod 卡在 ContainerCreating 超过 3 分钟，Deployment 可用副本降到 2/3；滚动重启后调度成功。\n\n**置信度**：74%\n\n## 2. 影响与时间线\n\n可用副本 2/3，服务仍有容量；没有触发承诺违反。\n\n| 时间 | 事件 |\n|---|---|\n| 13:05:00 | 检测到 ReplicasNotReady |\n| 13:06:10 | 人工批准 restart_deployment |\n| 13:10:00 | 3/3 Ready |\n| 13:12:00 | 观察窗口结束，事件恢复 |\n\n## 3. 证据（系统自动截取）\n\n### 3.2 工作负载\n\n- `faultlab/probe`：Ready 2 / Desired 3，Available 2，历史版本 5\n\n### 3.3 Pod\n\n| Pod | Phase | Ready | Restarts | 容器状态 |\n|---|---|---|---|---|\n| `probe-5b8988bf9d-g4l2d` | Running | true | 0 | probe:running/ok |\n| `probe-5b8988bf9d-pvrmc` | Running | true | 0 | probe:running/ok |\n| `probe-5b8988bf9d-vdv66` | Pending | false | 0 | probe:waiting/ContainerCreating |\n\n## 5. 处置\n\n| # | 工具 | 风险 | 状态 | 结果 |\n|---|---|---|---|---|\n| a1 | `restart_deployment` | low | 成功 | 已触发 Deployment faultlab/probe 滚动重启 |\n\n## 6. 验证\n\n观察窗口内未再检测到 ReplicasNotReady；3/3 Ready。\n\n## 7. 后续建议\n\n- 检查节点磁盘/镜像拉取延迟，确认 ContainerCreating 是否由镜像层引起\n- 给 Pending 超过 3 分钟增加独立告警\n\n## 8. 分析元数据\n\n- 报告生成器：FaultLab AIOps\n- 分析来源：大模型（OpenAI-compatible）\n- 模型：deepseek-chat\n- Prompt：faultlab-aiops-v1\n- Token：prompt=1980 completion=302 total=2282\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
+      "summary": "probe 2/3 副本就绪，滚动重启后恢复；未影响承诺成立率。",
+      "rootCause": "新 Pod 卡在 ContainerCreating，滚动重启后恢复。",
+      "confidence": 0.74,
+      "analysisSource": "llm",
+      "verification": "观察窗口内未再检测到 ReplicasNotReady；3/3 Ready。",
+      "createdAt": "2026-11-30T13:05:00Z",
+      "updatedAt": "2026-11-30T13:12:00Z",
+      "firstSeen": "2026-11-30T13:04:30Z",
+      "lastSeen": "2026-11-30T13:09:00Z",
+      "resolvedAt": "2026-11-30T13:12:00Z"
+    },
+    {
+      "id": "INC-20261130-123000-e5f6",
+      "key": "faultlab/Deployment/crash/HighRestartCount",
+      "status": "ignored",
+      "severity": "info",
+      "target": {
+        "kind": "Deployment",
+        "namespace": "faultlab",
+        "name": "crash"
+      },
+      "alerts": [
+        {
+          "key": "faultlab/Deployment/crash/HighRestartCount",
+          "targetKind": "Deployment",
+          "namespace": "faultlab",
+          "targetName": "crash",
+          "pod": "crash-57c99bfc9b-94vwr",
+          "reason": "HighRestartCount",
+          "message": "容器 probe 重启 4 次，最近一次退出码 255（7 天前）",
+          "severity": "info",
+          "count": 1,
+          "firstSeen": "2026-11-30T12:30:00Z",
+          "lastSeen": "2026-11-30T12:30:00Z"
+        }
+      ],
+      "evidence": {
+        "collectedAt": "2026-11-30T12:30:00Z",
+        "cluster": {
+          "context": "k3s-lab",
+          "version": "v1.36.5+k3s1",
+          "nodes": 1,
+          "nodesReady": 1
+        },
+        "workload": {
+          "kind": "Deployment",
+          "namespace": "faultlab",
+          "name": "crash",
+          "desired": 1,
+          "ready": 1,
+          "available": 1,
+          "image": "localhost:5000/probe:v1",
+          "selector": "app=crash",
+          "revision": "5",
+          "revisions": 5,
+          "conditions": []
+        },
+        "pods": [
+          {
+            "name": "crash-57c99bfc9b-94vwr",
+            "namespace": "faultlab",
+            "node": "k8s-lab",
+            "phase": "Running",
+            "ready": true,
+            "restarts": 4,
+            "ageSeconds": 2160000,
+            "containers": [
+              {
+                "name": "probe",
+                "image": "localhost:5000/probe:v1",
+                "state": "running",
+                "ready": true,
+                "restarts": 4
+              }
+            ]
+          }
+        ],
+        "events": [],
+        "logs": [],
+        "notes": [
+          "重启发生在 7 天前，当前 Pod Ready"
+        ]
+      },
+      "diagnosis": {
+        "summary": "crash 历史重启 4 次，最近一次在 7 天前；判定为历史噪音。",
+        "rootCause": "重启发生在 7 天前，当前 Pod Ready，和本次变更无关。",
+        "impact": "无当前影响。",
+        "severity": "info",
+        "confidence": 0.9,
+        "evidenceRefs": [
+          "pod:crash-57c99bfc9b-94vwr restarts=4"
+        ],
+        "verification": "当前 Pod Ready，无需观察。",
+        "followUps": [
+          "保留告警用于趋势观察，但不要重复通知"
+        ],
+        "source": "rules"
+      },
+      "actions": [],
+      "report": "# 事件报告 · INC-20261130-123000-e5f6\n\n> crash 历史重启 4 次，最近一次在 7 天前；判定为历史噪音。\n\n| 字段 | 值 |\n|---|---|\n| 状态 | 已忽略 |\n| 严重度 | info |\n| 目标 | `Deployment/faultlab/crash` |\n| 创建时间 | 2026-11-30T12:30:00Z |\n| 分析来源 | 规则引擎（未配置模型或模型不可用） |\n\n## 1. 摘要\n\ncrash 历史重启 4 次，最近一次在 7 天前；判定为历史噪音。\n\n**根因判断**：重启发生在 7 天前，当前 Pod Ready，和本次变更无关。\n\n## 5. 处置\n\n没有执行/建议的修复动作；按降噪策略忽略。\n\n## 7. 后续建议\n\n- 保留告警用于趋势观察，但不要重复通知\n\n---\n\n本报告由 FaultLab 自动生成；修复动作均经过白名单与目标归属校验。\n",
+      "summary": "crash 历史重启 4 次，最近一次在 7 天前；判定为历史噪音。",
+      "rootCause": "历史重启，当前 Pod Ready。",
+      "confidence": 0.9,
+      "analysisSource": "rules",
+      "verification": "当前 Pod Ready，无需观察。",
+      "createdAt": "2026-11-30T12:30:00Z",
+      "updatedAt": "2026-11-30T12:31:00Z",
+      "firstSeen": "2026-11-30T12:30:00Z",
+      "lastSeen": "2026-11-30T12:30:00Z",
+      "ignoredReason": "历史重启，已确认与本次变更无关"
+    }
+  ]
+}

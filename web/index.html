@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070a10">
   <title>FaultLab · 韧性验证控制台</title>
-  <meta name="description" content="FaultLab 是假设驱动的 K8s 韧性验证工具。这个控制台可视化集群状态、工作负载的期望/实际副本，并可以声明、启动、停止 ResilienceTest。">
+  <meta name="description" content="FaultLab 是假设驱动的 K8s 韧性验证与 AIOps 平台。控制台可视化集群状态、启动/停止 ResilienceTest，并自动完成告警取证、AI 分析、白名单修复与事件报告。">
   <meta property="og:type" content="website">
   <meta property="og:title" content="FaultLab · 韧性验证控制台">
   <meta property="og:description" content="把 ResilienceTest 的期望（hypothesis）与实测（baseline / duringFault）放在同一屏，并可启动 / 停止实验的控制台。">
@@ -16,6 +16,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2334d399'/%3E%3Cpath d='M5 17h5l2.5-7 5 13 2.5-6h6' fill='none' stroke='%2307130f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="./assets/styles.css">
+  <link rel="stylesheet" href="./assets/aiops.css">
 </head>
 <body>
   <a class="skip-link" href="#view">跳到主内容</a>
@@ -55,6 +56,12 @@
           </svg>
           <span>运行</span>
         </a>
+        <a href="#/aiops" data-nav="aiops">
+          <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"/><path d="M19 15v4M17 17h4"/>
+          </svg>
+          <span>AI 运维</span>
+        </a>
         <a href="#/commitments" data-nav="commitments">
           <svg class="icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 3 4.5 6v6c0 4.4 3.1 7.6 7.5 9 4.4-1.4 7.5-4.6 7.5-9V6L12 3Z"/><path d="m9 12 2 2 4-4"/>
@@ -75,7 +82,7 @@
           <span class="chip-line"><span class="live-dot"></span><b>正在连接…</b></span>
           <span class="chip-sub">kubeconfig</span>
         </div>
-        <p class="sidebar-note">可创建 / 停止 ResilienceTest；<br>故障注入与恢复由 controller 执行。</p>
+        <p class="sidebar-note">可创建 / 停止 ResilienceTest；<br>AIOps 自动取证 / 修复 / 报告。</p>
       </div>
     </aside>
 
