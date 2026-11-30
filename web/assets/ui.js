@@ -241,7 +241,6 @@ export function stageOf(exp) {
   if (p === "Recovering") return 3;
   if (p === "Succeeded") return 4;
   if (p === "Failed") {
-    const st = exp.status || {};
     if (st.duringFault) return 4;
     if (st.startedAt) return 3;
     if (st.baseline) return 2;
