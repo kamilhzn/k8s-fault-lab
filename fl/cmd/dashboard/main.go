@@ -39,17 +39,33 @@ import (
 
 func main() {
 	var (
-		addr         string
-		webDir       string
-		kubeconfig   string
-		demo         bool
-		demoFallback bool
+		addr           string
+		webDir         string
+		kubeconfig     string
+		demo           bool
+		demoFallback   bool
+		aiops          bool
+		aiInterval     time.Duration
+		aiAuto         bool
+		aiNamespaces   string
+		aiDataDir      string
+		aiBaseURL      string
+		aiModel        string
+		aiRestartAfter int
 	)
 	flag.StringVar(&addr, "addr", "127.0.0.1:9090", "监听地址；局域网访问用 :9090（无鉴权，慎用）")
 	flag.StringVar(&webDir, "web", "", "前端静态目录；默认自动查找 web/ 或 ../web")
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig 路径；默认走 KUBECONFIG / ~/.kube/config / in-cluster")
 	flag.BoolVar(&demo, "demo", false, "强制演示模式：完全不连接集群")
 	flag.BoolVar(&demoFallback, "demo-fallback", false, "集群不可达时回退到演示数据（默认关闭，页面上会明确标注）")
+	flag.BoolVar(&aiops, "aiops", true, "启用 AIOps：异常检测、自动取证、模型分析、修复与报告")
+	flag.DurationVar(&aiInterval, "ai-interval", 20*time.Second, "AIOps 扫描间隔")
+	flag.BoolVar(&aiAuto, "ai-auto-remediate", false, "自动执行低风险修复动作（默认关闭，人工确认是主路径）")
+	flag.StringVar(&aiNamespaces, "ai-namespaces", "faultlab", "AIOps 允许检测/操作的 namespace，逗号分隔")
+	flag.StringVar(&aiDataDir, "ai-data-dir", "", "事件报告目录；默认 ~/.faultlab/aiops")
+	flag.StringVar(&aiBaseURL, "ai-base-url", envOr("FAULTLAB_AI_BASE_URL", "https://api.deepseek.com/v1"), "OpenAI-compatible base URL")
+	flag.StringVar(&aiModel, "ai-model", envOr("FAULTLAB_AI_MODEL", "deepseek-chat"), "模型名")
+	flag.IntVar(&aiRestartAfter, "ai-restart-threshold", 5, "容器重启次数达到多少算异常")
 	flag.Parse()
 
 	logger := log.New(os.Stderr, "dashboard ", log.LstdFlags)
@@ -58,22 +74,35 @@ func main() {
 	}
 
 	srv, err := dashboard.NewServer(dashboard.Options{
-		WebDir:       webDir,
-		Kubeconfig:   kubeconfig,
-		Demo:         demo,
-		DemoFallback: demoFallback,
-		Logger:       logger,
+		WebDir:                webDir,
+		Kubeconfig:            kubeconfig,
+		Demo:                  demo,
+		DemoFallback:          demoFallback,
+		Logger:                logger,
+		AIOpsEnabled:          aiops,
+		AIOpsInterval:         aiInterval,
+		AIOpsAutoRemediate:    aiAuto,
+		AIOpsNamespaces:       parseNamespaces(aiNamespaces),
+		AIOpsDataDir:          aiDataDir,
+		AIOpsLLMBaseURL:       aiBaseURL,
+		AIOpsLLMModel:         aiModel,
+		AIOpsLLMAPIKey:        os.Getenv("FAULTLAB_AI_API_KEY"),
+		AIOpsRestartThreshold: int32(aiRestartAfter),
 	})
 	if err != nil {
 		logger.Fatalf("启动失败: %v", err)
 	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	srv.Start(ctx)
 
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
@@ -84,8 +113,6 @@ func main() {
 		}
 	}()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 
 	logger.Printf("收到退出信号，正在关闭")
@@ -94,6 +121,27 @@ func main() {
 	if err := httpSrv.Shutdown(shutdownCtx); err != nil {
 		logger.Printf("关闭超时: %v", err)
 	}
+}
+
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func parseNamespaces(raw string) []string {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		out = []string{"faultlab"}
+	}
+	return out
 }
 
 // isLoopbackAddr 判断监听地址是否只在本机。写权限 + 无鉴权时，

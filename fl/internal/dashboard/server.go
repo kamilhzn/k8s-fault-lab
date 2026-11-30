@@ -12,11 +12,14 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"faultlab/fl/internal/aiops"
 )
 
 // Options 是控制台服务的启动参数。
@@ -27,6 +30,18 @@ type Options struct {
 	Demo         bool   // 强制演示模式，完全不连集群
 	DemoFallback bool   // 集群读取失败时回退演示数据
 	Logger       *log.Logger
+
+	// AIOps：检测 → 自动取证 → 模型分析 → 白名单修复 → 报告。
+	// 只有 live 模式才启动；demo/静态站没有写权限，前端显示只读样例。
+	AIOpsEnabled          bool
+	AIOpsInterval         time.Duration
+	AIOpsAutoRemediate    bool
+	AIOpsNamespaces       []string
+	AIOpsDataDir          string
+	AIOpsLLMBaseURL       string
+	AIOpsLLMModel         string
+	AIOpsLLMAPIKey        string
+	AIOpsRestartThreshold int32
 }
 
 // Server 是控制台的 HTTP 入口。
@@ -43,6 +58,7 @@ type Server struct {
 	webDir    string
 	demoPath  string
 	collector *Collector
+	aiops     *aiops.Engine
 
 	mu         sync.Mutex
 	cache      *Snapshot
@@ -96,7 +112,45 @@ func NewServer(opts Options) (*Server, error) {
 	}
 	s.collector = collector
 	s.log.Printf("已连接集群 context=%s", collector.Context())
+
+	if opts.AIOpsEnabled {
+		engine, err := aiops.NewEngine(aiops.Config{
+			Kube:          collector.kube,
+			CRD:           collector.crd,
+			Namespaces:    opts.AIOpsNamespaces,
+			Interval:      opts.AIOpsInterval,
+			AutoRemediate: opts.AIOpsAutoRemediate,
+			DataDir:       opts.AIOpsDataDir,
+			LLM: aiops.LLMConfig{
+				BaseURL: opts.AIOpsLLMBaseURL,
+				APIKey:  opts.AIOpsLLMAPIKey,
+				Model:   opts.AIOpsLLMModel,
+			},
+			Context:          collector.Context(),
+			Logger:           s.log,
+			RestartThreshold: opts.AIOpsRestartThreshold,
+		})
+		if err != nil {
+			// AIOps 是旁路能力；数据目录不可写不应该让整个控制台起不来。
+			s.log.Printf("AIOps 初始化失败，已禁用: %v", err)
+		} else {
+			s.aiops = engine
+			st := engine.Status()
+			s.log.Printf("AIOps 已启用 provider=%s model=%s auto=%t namespaces=%v",
+				st.Provider, st.Model, st.AutoRemediate, st.Namespaces)
+			if !st.HasAPIKey {
+				s.log.Printf("未配置 FAULTLAB_AI_API_KEY，当前使用规则引擎分析（报告会标注来源）")
+			}
+		}
+	}
 	return s, nil
+}
+
+// Start 启动后台 AIOps 扫描循环。ctx 退出时自动停止；不阻塞 HTTP 服务。
+func (s *Server) Start(ctx context.Context) {
+	if s.aiops != nil {
+		s.aiops.Start(ctx)
+	}
 }
 
 // WebDir 暴露解析后的前端目录（测试和启动日志用）。
@@ -109,6 +163,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/snapshot", s.handleSnapshot)
 	mux.HandleFunc("POST /api/v1/experiments", s.handleCreateExperiment)
 	mux.HandleFunc("DELETE /api/v1/experiments/{namespace}/{name}", s.handleDeleteExperiment)
+	mux.HandleFunc("GET /api/v1/aiops", s.handleAIOps)
+	mux.HandleFunc("POST /api/v1/aiops/scan", s.handleAIOpsScan)
+	mux.HandleFunc("GET /api/v1/incidents", s.handleIncidents)
+	mux.HandleFunc("GET /api/v1/incidents/{id}", s.handleIncident)
+	mux.HandleFunc("GET /api/v1/incidents/{id}/report", s.handleIncidentReport)
+	mux.HandleFunc("POST /api/v1/incidents/{id}/actions", s.handleIncidentActions)
+	mux.HandleFunc("POST /api/v1/incidents/{id}/ignore", s.handleIncidentIgnore)
+	mux.HandleFunc("POST /api/v1/incidents/{id}/reanalyze", s.handleIncidentReanalyze)
 	mux.Handle("/", http.HandlerFunc(s.handleStatic))
 	return recoverMiddleware(s.log, securityHeaders(mux))
 }
@@ -170,6 +232,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":   "ok",
 		"mode":     mode,
 		"writable": s.writable(),
+		"aiops":    s.aiops != nil,
 		"time":     time.Now().UTC(),
 	})
 }
@@ -442,6 +505,259 @@ func securityHeaders(next http.Handler) http.Handler {
 				"base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
+}
+
+var incidentIDPattern = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
+
+// handleAIOps 返回运营状态 + 事件列表（不携带日志正文）。
+func (s *Server) handleAIOps(w http.ResponseWriter, _ *http.Request) {
+	if s.demoMode() {
+		if data, err := s.demoAIOpsData(); err == nil {
+			writeJSON(w, http.StatusOK, data)
+			return
+		}
+	}
+	status := aiops.Status{Enabled: false, Mode: "live"}
+	if s.collector == nil {
+		status.Mode = "demo"
+	}
+	incidents := []aiops.IncidentSummary{}
+	if s.aiops != nil {
+		status = s.aiops.Status()
+		incidents = s.aiops.List()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":    status,
+		"incidents": incidents,
+	})
+}
+
+func (s *Server) handleIncidents(w http.ResponseWriter, _ *http.Request) {
+	if s.demoMode() {
+		if data, err := s.demoAIOpsData(); err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"incidents": data["incidents"]})
+			return
+		}
+	}
+	out := []aiops.IncidentSummary{}
+	if s.aiops != nil {
+		out = s.aiops.List()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"incidents": out})
+}
+
+// demoMode 表示这个 dashboard 没有任何实时数据源；AIOps 读内置样例。
+func (s *Server) demoMode() bool {
+	return s.opts.Demo || s.collector == nil
+}
+
+func (s *Server) demoAIOpsData() (map[string]any, error) {
+	raw, err := os.ReadFile(filepath.Join(s.webDir, "demo", "aiops.json"))
+	if err != nil {
+		return nil, err
+	}
+	var data map[string]any
+	if err := json.Unmarshal(raw, &data); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
+func (s *Server) demoIncident(id string) (map[string]any, bool) {
+	data, err := s.demoAIOpsData()
+	if err != nil {
+		return nil, false
+	}
+	list, _ := data["incidents"].([]any)
+	for _, item := range list {
+		m, ok := item.(map[string]any)
+		if ok && m["id"] == id {
+			return m, true
+		}
+	}
+	return nil, false
+}
+
+func (s *Server) handleIncident(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !incidentIDPattern.MatchString(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "事件 ID 不合法"})
+		return
+	}
+	if s.demoMode() {
+		if inc, ok := s.demoIncident(id); ok {
+			writeJSON(w, http.StatusOK, map[string]any{"incident": inc})
+			return
+		}
+	}
+	if s.aiops == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "AIOps 未启用"})
+		return
+	}
+	inc := s.aiops.Get(id)
+	if inc == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "事件不存在"})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"incident": inc})
+}
+
+func (s *Server) handleIncidentReport(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if !incidentIDPattern.MatchString(id) {
+		http.Error(w, "bad incident id", http.StatusBadRequest)
+		return
+	}
+	if s.demoMode() {
+		if inc, ok := s.demoIncident(id); ok {
+			report, _ := inc["report"].(string)
+			if report == "" {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", id+".md"))
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = io.WriteString(w, report)
+			return
+		}
+	}
+	if s.aiops == nil {
+		http.NotFound(w, r)
+		return
+	}
+	inc := s.aiops.Get(id)
+	if inc == nil || strings.TrimSpace(inc.Report) == "" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", inc.ID+".md"))
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, inc.Report)
+}
+
+func (s *Server) handleAIOpsScan(w http.ResponseWriter, r *http.Request) {
+	if !s.aiopsWritable(w, r) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := s.aiops.Scan(ctx); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, aiops.ErrScanning) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]string{"error": shortErr(err)})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": s.aiops.Status()})
+}
+
+func (s *Server) handleIncidentActions(w http.ResponseWriter, r *http.Request) {
+	if !s.aiopsWritable(w, r) {
+		return
+	}
+	if ct := r.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type 必须是 application/json"})
+		return
+	}
+	id := r.PathValue("id")
+	if !incidentIDPattern.MatchString(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "事件 ID 不合法"})
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	defer r.Body.Close()
+	var req struct {
+		ActionIDs []string `json:"actionIds"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求 JSON 不合法: " + shortErr(err)})
+		return
+	}
+	inc, err := s.aiops.Approve(id, req.ActionIDs)
+	if err != nil {
+		writeJSON(w, aiopsErrStatus(err), map[string]string{"error": shortErr(err)})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"incident": inc})
+}
+
+func (s *Server) handleIncidentIgnore(w http.ResponseWriter, r *http.Request) {
+	if !s.aiopsWritable(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if !incidentIDPattern.MatchString(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "事件 ID 不合法"})
+		return
+	}
+	var req struct {
+		Reason string `json:"reason"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	defer r.Body.Close()
+	if r.ContentLength != 0 {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请求 JSON 不合法: " + shortErr(err)})
+			return
+		}
+	}
+	inc, err := s.aiops.Ignore(id, req.Reason)
+	if err != nil {
+		writeJSON(w, aiopsErrStatus(err), map[string]string{"error": shortErr(err)})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"incident": inc})
+}
+
+func (s *Server) handleIncidentReanalyze(w http.ResponseWriter, r *http.Request) {
+	if !s.aiopsWritable(w, r) {
+		return
+	}
+	id := r.PathValue("id")
+	if !incidentIDPattern.MatchString(id) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "事件 ID 不合法"})
+		return
+	}
+	inc, err := s.aiops.Reanalyze(id)
+	if err != nil {
+		writeJSON(w, aiopsErrStatus(err), map[string]string{"error": shortErr(err)})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"incident": inc})
+}
+
+// aiopsWritable 统一写接口的安全检查：只读模式、跨站、未启动引擎都要拒绝。
+func (s *Server) aiopsWritable(w http.ResponseWriter, r *http.Request) bool {
+	if !s.writable() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "当前是演示模式，不能执行 AIOps 写操作"})
+		return false
+	}
+	if s.aiops == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "AIOps 未启用；用 -aiops=true 启动 dashboard"})
+		return false
+	}
+	if !sameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "拒绝跨站请求"})
+		return false
+	}
+	return true
+}
+
+func aiopsErrStatus(err error) int {
+	msg := err.Error()
+	switch {
+	case strings.Contains(msg, "不存在"):
+		return http.StatusNotFound
+	case strings.Contains(msg, "不允许"), strings.Contains(msg, "没有可执行"):
+		return http.StatusConflict
+	case strings.Contains(msg, "不合法"), strings.Contains(msg, "缺少"), strings.Contains(msg, "必须是"):
+		return http.StatusBadRequest
+	default:
+		return http.StatusInternalServerError
+	}
 }
 
 func recoverMiddleware(logger *log.Logger, next http.Handler) http.Handler {
