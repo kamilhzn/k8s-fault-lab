@@ -4,8 +4,9 @@
 # Pages 上只跑演示快照（web/demo/snapshot.json），页面顶部会明确标注 DEMO；
 # 真实集群仍然通过本地 `go run ./cmd/dashboard` 查看。
 #
-# 首次启用：仓库 Settings → Pages → Build and deployment → Source 选
-# "GitHub Actions"，然后 push 到 main（或手动 Run workflow）。
+# 首次运行由 configure-pages 的 enablement=true 自动创建 Pages 站点，
+# 不需要先去 Settings 手动切换 Source。若组织策略禁止 API 创建 Pages，
+# 仍需在 Settings → Pages 中一次性选择 "GitHub Actions"。
 
 name: deploy-console-demo
 
@@ -38,6 +39,10 @@ jobs:
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
+        with:
+          # Create the Pages site on the first run instead of failing with
+          # "Get Pages site failed: Not Found".
+          enablement: true
 
       - name: Upload static site
         uses: actions/upload-pages-artifact@v3
