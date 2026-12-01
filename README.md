@@ -10,6 +10,7 @@ FaultLab is a compact reference implementation for lab and pre-production cluste
 [![Kubernetes 1.25+](https://img.shields.io/badge/Kubernetes-1.25%2B-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Tests: 381](https://img.shields.io/badge/tests-381-brightgreen)](fl/internal)
+[![Live demo](https://img.shields.io/badge/demo-GitHub%20Pages-8b5cf6)](https://kamilhzn.github.io/k8s-fault-lab/)
 
 **English** | [简体中文](README.zh-CN.md)
 
@@ -119,7 +120,7 @@ For a read-only demo with bundled data:
 go run ./cmd/dashboard -demo
 ```
 
-A GitHub Pages workflow is included for publishing `web/` as a read-only demo; enable Pages in the repository settings to use it. The demo uses a static snapshot and cannot touch a cluster.
+The deployed demo is available at <https://kamilhzn.github.io/k8s-fault-lab/>. It is a static, read-only snapshot and cannot touch a cluster.
 
 ## AI operations
 

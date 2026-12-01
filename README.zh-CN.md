@@ -10,6 +10,7 @@ FaultLab 是面向实验集群与预发环境的精简参考实现，不是托�
 [![Kubernetes 1.25+](https://img.shields.io/badge/Kubernetes-1.25%2B-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Tests: 381](https://img.shields.io/badge/tests-381-brightgreen)](fl/internal)
+[![在线演示](https://img.shields.io/badge/demo-GitHub%20Pages-8b5cf6)](https://kamilhzn.github.io/k8s-fault-lab/)
 
 [English](README.md) | **简体中文**
 
@@ -119,7 +120,7 @@ go run ./cmd/dashboard
 go run ./cmd/dashboard -demo
 ```
 
-仓库包含 GitHub Pages 工作流，可将 `web/` 发布为只读演示；在仓库 Settings 中启用 Pages 即可。演示只使用静态快照，不会连接集群。
+在线演示：<https://kamilhzn.github.io/k8s-fault-lab/>。它使用静态快照，只读，不会连接任何集群。
 
 ## AI 运维
 
